@@ -6,14 +6,108 @@
     ? params.get("lang")
     : (SUPPORTED.includes(pathSeg) ? pathSeg : "en");
   let uiStrings = null;
+  let walletPubkey = "";
 
   const $ = (id) => document.getElementById(id);
 
-  function authHeaders() {
+  function getPhantom() {
+    const p = window.phantom?.solana || window.solana;
+    return p && p.isPhantom ? p : null;
+  }
+
+  async function connectPhantom() {
+    const provider = getPhantom();
+    if (!provider) {
+      alert("Phantom wallet not detected. Install Phantom browser extension or paste a Solana USDC tx signature manually.");
+      return null;
+    }
+    const resp = await provider.connect();
+    walletPubkey = resp.publicKey.toString();
+    $("btn-connect-wallet").textContent = `👻 ${walletPubkey.slice(0, 4)}...${walletPubkey.slice(-4)}`;
+    return { provider, pubkey: walletPubkey };
+  }
+
+  async function payUsdcWithPhantom(plan, statusEl) {
+    const conn = await connectPhantom();
+    if (!conn) return null;
+    if (statusEl) statusEl.textContent = "Building unsigned Solana USDC transaction...";
+    const txRes = await fetch("/api/pay/build-tx", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ plan, payer: conn.pubkey }),
+    });
+    const txData = await txRes.json();
+    if (!txData.transaction) {
+      if (statusEl) statusEl.textContent = `Use Solana Pay URI (${txData.amount_usdc} USDC to ${txData.recipient}): ${txData.solana_pay_uri}`;
+      return null;
+    }
+    if (statusEl) statusEl.textContent = `Approve ${txData.amount_usdc} USDC in Phantom...`;
+    const { Transaction } = await import("https://esm.sh/@solana/web3.js@1.95.8");
+    const rawBytes = Uint8Array.from(atob(txData.transaction), (c) => c.charCodeAt(0));
+    const tx = Transaction.from(rawBytes);
+    const signed = await conn.provider.signAndSendTransaction(tx);
+    const sig = signed.signature;
+    if (statusEl) statusEl.textContent = `Submitted (${sig.slice(0, 12)}...). Confirming on Solana...`;
+    return sig;
+  }
+
+  function authHeaders(extraSig = "") {
     const k = ($("active-api-key")?.value || "").trim();
     const h = { "X-AlphaGate-Lang": currentLang };
     if (k) h["Authorization"] = `Bearer ${k}`;
+    if (extraSig) h["X-Payment-Signature"] = extraSig;
     return h;
+  }
+
+  function renderPaidOr402(container, title, url, plan, priceUsdc, status, data) {
+    if (status !== 402) {
+      const cls = status === 200 ? "allow" : "block";
+      container.innerHTML = `<div class="card-head"><h3>${title}</h3><span class="chip ${cls}">HTTP ${status} Unlocked</span></div><pre class="codebox">${JSON.stringify(data, null, 2)}</pre>`;
+      loadHealth();
+      return;
+    }
+    const uid = `x402-${Math.random().toString(36).slice(2, 8)}`;
+    container.innerHTML = `
+      <div class="card-head">
+        <h3>${title}</h3>
+        <span class="chip warn">HTTP 402 · ${priceUsdc} USDC</span>
+      </div>
+      <div class="row" style="margin-bottom:10px">
+        <button class="btn primary" id="${uid}-phantom">⚡ Pay ${priceUsdc} USDC with Phantom &amp; Unlock</button>
+        <input id="${uid}-sig" type="text" placeholder="Or paste Solana USDC tx signature..." />
+        <button class="btn accent" id="${uid}-verify">Unlock with Sig</button>
+      </div>
+      <div id="${uid}-status" class="muted" style="margin-bottom:8px">Send ${priceUsdc} USDC to <code>${data.accepts?.[0]?.payTo || ""}</code> or click Phantom 1-click pay above.</div>
+      <pre class="codebox">${JSON.stringify(data, null, 2)}</pre>
+    `;
+
+    const unlockWithSig = async (sig) => {
+      const stEl = $(`${uid}-status`);
+      for (let i = 0; i < 8; i++) {
+        const r = await fetch(url, { headers: authHeaders(sig) });
+        const j = await r.json();
+        if (r.status === 200) {
+          renderPaidOr402(container, title, url, plan, priceUsdc, 200, j);
+          return;
+        }
+        if (stEl) stEl.textContent = `Confirming on Solana RPC (attempt ${i + 1}/8): ${j.error || "waiting..."}`;
+        await new Promise((ok) => setTimeout(ok, 2000));
+      }
+    };
+
+    $(`${uid}-phantom`).onclick = async () => {
+      try {
+        const sig = await payUsdcWithPhantom(plan, $(`${uid}-status`));
+        if (sig) await unlockWithSig(sig);
+      } catch (err) {
+        $(`${uid}-status`).textContent = `Phantom error: ${err.message}`;
+      }
+    };
+    $(`${uid}-verify`).onclick = async () => {
+      const sig = ($(`${uid}-sig`).value || "").trim();
+      if (!sig) return;
+      await unlockWithSig(sig);
+    };
   }
 
   async function loadHealth() {
@@ -22,9 +116,8 @@
     const rev = data.revenue || {};
     $("goal-text").textContent = `$${(rev.combined_projected_usd_30d || 0).toFixed(2)} / $${(rev.monthly_target_usdc || 220).toFixed(2)}`;
     $("cache-pill").textContent = `Cache ${rev.cache_hit_rate_pct || 0}%`;
-    if (!data.live_wallet_configured) {
-      $("wallet-warn").classList.remove("hidden");
-    }
+    if (!data.live_wallet_configured) $("wallet-warn").classList.remove("hidden");
+
     const chips = $("quick-chips");
     chips.innerHTML = "";
     ["BONK", "SOL", "WIF", "JUP", "NVDAx", "TSLAx", "USDY"].forEach((sym) => {
@@ -54,8 +147,8 @@
     $("tab-btn-growth").textContent = uiStrings.tab_growth;
     $("btn-scan").textContent = uiStrings.cta_scan;
     $("btn-unlock-dossier").textContent = uiStrings.cta_unlock_x402;
-    $("btn-build-credits").textContent = uiStrings.cta_buy_credits;
-    $("btn-build-pro").textContent = uiStrings.cta_buy_pro;
+    $("btn-build-credits").textContent = `⚡ ${uiStrings.cta_buy_credits}`;
+    $("btn-build-pro").textContent = `⚡ ${uiStrings.cta_buy_pro}`;
 
     const bar = $("lang-bar");
     bar.innerHTML = "";
@@ -67,6 +160,7 @@
         loadI18n(item.code).then(() => {
           runQuickAudit();
           loadAlphaPreviews();
+          loadTrendingSeo();
         });
       };
       bar.appendChild(b);
@@ -109,12 +203,23 @@
         const sRes = await fetch("/api/swap/build", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ output_token: data.mint, amount_usd: amt, lang: currentLang }),
+          body: JSON.stringify({ output_token: data.mint, amount_usd: amt, user_public_key: walletPubkey || null, lang: currentLang }),
         });
         const sData = await sRes.json();
         const out = $("swap-quote-out");
         out.classList.remove("hidden");
         out.textContent = JSON.stringify(sData, null, 2);
+        const txB64 = sData?.swap?.swap_transaction_b64;
+        if (txB64 && getPhantom()) {
+          try {
+            const { VersionedTransaction } = await import("https://esm.sh/@solana/web3.js@1.95.8");
+            const rawBytes = Uint8Array.from(atob(txB64), (c) => c.charCodeAt(0));
+            const vtx = VersionedTransaction.deserialize(rawBytes);
+            await getPhantom().signAndSendTransaction(vtx);
+          } catch (e) {
+            out.textContent += `\n\nPhantom Swap Note: ${e.message}`;
+          }
+        }
         loadHealth();
       };
     }
@@ -124,15 +229,10 @@
     const token = ($("token-input").value || "BONK").trim();
     const box = $("dossier-result");
     box.classList.remove("hidden");
-    const res = await fetch(`/api/pro/dossier?token=${encodeURIComponent(token)}&lang=${encodeURIComponent(currentLang)}`, {
-      headers: authHeaders(),
-    });
+    const url = `/api/pro/dossier?token=${encodeURIComponent(token)}&lang=${encodeURIComponent(currentLang)}`;
+    const res = await fetch(url, { headers: authHeaders() });
     const data = await res.json();
-    const badge = res.status === 402
-      ? `<span class="chip warn">HTTP 402 x402 Payment Challenge</span>`
-      : `<span class="chip allow">HTTP 200 Unlocked</span>`;
-    box.innerHTML = `<div class="card-head"><h3>Full Trap Dossier (${token})</h3>${badge}</div><pre class="codebox">${JSON.stringify(data, null, 2)}</pre>`;
-    loadHealth();
+    renderPaidOr402(box, `Full Trap Dossier (${token})`, url, "x402_dossier", "0.02", res.status, data);
   }
 
   async function loadAlphaPreviews() {
@@ -183,74 +283,71 @@
     }, null, 2);
   }
 
-  async function loadBroadcastPreview() {
-    const res = await fetch("/api/broadcast/preview?token=BONK");
+  async function loadTrendingSeo() {
+    const res = await fetch(`/api/seo/trending?lang=${encodeURIComponent(currentLang)}`);
     const data = await res.json();
-    const grid = $("broadcast-grid");
+    $("seo-count-pill").textContent = `${data.total_indexed_seo_pages || 153} SEO Pages Indexed`;
+    const grid = $("trending-seo-box");
     grid.innerHTML = "";
-    Object.entries(data.messages || {}).forEach(([lang, msg]) => {
-      const pre = document.createElement("pre");
-      pre.className = "codebox";
-      pre.textContent = msg;
-      grid.appendChild(pre);
+    const tokens = data.tokens || [];
+    if (!tokens.length) {
+      grid.innerHTML = `<div class="muted">Click "Refresh Trending SEO" to harvest live trending Solana tokens into the 8-language sitemap.</div>`;
+      return;
+    }
+    tokens.slice(0, 8).forEach((t) => {
+      const div = document.createElement("div");
+      div.className = "signal-row";
+      const postText = `🔎 $${t.symbol} Solana Pre-Trade Check (TVL $${Number(t.tvl_usd || 0).toLocaleString()}): Token-2022 & Whale Safety Report + Jupiter Safe Swap 👉 ${t.seo_url}`;
+      div.innerHTML = `
+        <div class="card-head" style="margin-bottom:6px">
+          <strong>${t.symbol} (${t.name})</strong>
+          <span class="chip">TVL $${Number(t.tvl_usd || 0).toLocaleString()}</span>
+        </div>
+        <div class="row">
+          <a class="btn secondary small" href="${t.seo_url}" target="_blank">Open SEO Page</a>
+          <button class="btn accent small">📋 Copy X Reply</button>
+        </div>
+      `;
+      div.querySelector("button").onclick = async (ev) => {
+        await navigator.clipboard.writeText(postText);
+        ev.target.textContent = "✅ Copied!";
+        setTimeout(() => { ev.target.textContent = "📋 Copy X Reply"; }, 1800);
+      };
+      grid.appendChild(div);
     });
   }
 
-  async function buildCheckout(plan) {
+  async function handleBuyPlan(plan) {
     $("purchase-plan").value = plan;
+    const info = $("checkout-info");
+    if (getPhantom()) {
+      try {
+        const sig = await payUsdcWithPhantom(plan, info);
+        if (sig) {
+          $("purchase-tx-sig").value = sig;
+          for (let i = 0; i < 8; i++) {
+            const ok = await verifyPurchase(true);
+            if (ok) return;
+            await new Promise((r) => setTimeout(r, 2000));
+          }
+        }
+      } catch (err) {
+        info.textContent = `Phantom checkout cancelled/error: ${err.message}`;
+      }
+    }
     const res = await fetch("/api/pay/build-tx", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ plan }),
     });
     const data = await res.json();
-    $("checkout-info").innerHTML = `
-      Send <strong>${data.amount_usdc} USDC</strong> to <code>${data.recipient}</code> (Mint: <code>${data.usdc_mint}</code>)<br/>
-      Solana Pay URI: <code>${data.solana_pay_uri}</code>
-    `;
+    info.innerHTML = `Send <strong>${data.amount_usdc} USDC</strong> to <code>${data.recipient}</code><br/>Solana Pay URI: <code>${data.solana_pay_uri}</code>`;
   }
 
-  // Event bindings
-  document.querySelectorAll(".tab").forEach((btn) => {
-    btn.onclick = () => {
-      document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
-      document.querySelectorAll(".panel").forEach((p) => p.classList.remove("active"));
-      btn.classList.add("active");
-      $(`panel-${btn.dataset.tab}`).classList.add("active");
-    };
-  });
-
-  $("btn-scan").onclick = runQuickAudit;
-  $("btn-unlock-dossier").onclick = unlockDossier;
-  $("btn-build-credits").onclick = () => buildCheckout("credit_pack");
-  $("btn-build-pro").onclick = () => buildCheckout("pro_monthly");
-  $("btn-load-broadcast").onclick = loadBroadcastPreview;
-
-  $("btn-polyquant-live").onclick = async () => {
-    const res = await fetch(`/api/pro/polyquant-live?lang=${encodeURIComponent(currentLang)}`, { headers: authHeaders() });
-    const data = await res.json();
-    $("polyquant-box").innerHTML = `<pre class="codebox">${JSON.stringify(data, null, 2)}</pre>`;
-  };
-  $("btn-rwa-live").onclick = async () => {
-    const res = await fetch(`/api/pro/rwa-arb?lang=${encodeURIComponent(currentLang)}`, { headers: authHeaders() });
-    const data = await res.json();
-    $("rwa-box").innerHTML = `<pre class="codebox">${JSON.stringify(data, null, 2)}</pre>`;
-  };
-  $("btn-clmm-run").onclick = async () => {
-    const tok = ($("clmm-token").value || "SOL").trim();
-    const cap = Number($("clmm-cap").value || 2000);
-    const res = await fetch(`/api/pro/clmm-range?token=${encodeURIComponent(tok)}&capital_usd=${cap}&lang=${encodeURIComponent(currentLang)}`, { headers: authHeaders() });
-    const data = await res.json();
-    $("clmm-box").innerHTML = `<pre class="codebox">${JSON.stringify(data, null, 2)}</pre>`;
-  };
-  $("btn-check-key").onclick = async () => {
-    const res = await fetch("/api/keys/status", { headers: authHeaders() });
-    const data = await res.json();
-    $("key-status-badge").textContent = res.ok ? `${data.plan}: ${data.credits_remaining} credits` : "Invalid Key";
-  };
-  $("btn-verify-purchase").onclick = async () => {
+  async function verifyPurchase(silent = false) {
     const plan = $("purchase-plan").value;
     const tx_signature = ($("purchase-tx-sig").value || "").trim();
+    if (!tx_signature) return false;
     const res = await fetch("/api/keys/purchase", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -264,17 +361,63 @@
       $("active-api-key").value = data.api_key;
       $("key-status-badge").textContent = `${data.plan}: ${data.credits_remaining} credits`;
       loadHealth();
+      return true;
     }
+    return false;
+  }
+
+  // Event bindings
+  document.querySelectorAll(".tab").forEach((btn) => {
+    btn.onclick = () => {
+      document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
+      document.querySelectorAll(".panel").forEach((p) => p.classList.remove("active"));
+      btn.classList.add("active");
+      $(`panel-${btn.dataset.tab}`).classList.add("active");
+    };
+  });
+
+  $("btn-connect-wallet").onclick = connectPhantom;
+  $("btn-scan").onclick = runQuickAudit;
+  $("btn-unlock-dossier").onclick = unlockDossier;
+  $("btn-build-credits").onclick = () => handleBuyPlan("credit_pack");
+  $("btn-build-pro").onclick = () => handleBuyPlan("pro_monthly");
+  $("btn-verify-purchase").onclick = () => verifyPurchase(false);
+
+  $("btn-harvest-seo").onclick = async () => {
+    $("seo-count-pill").textContent = "Harvesting...";
+    await fetch("/api/seo/harvest", { method: "POST" });
+    await loadTrendingSeo();
   };
 
-  if (params.get("token")) {
-    $("token-input").value = params.get("token");
-  }
+  $("btn-polyquant-live").onclick = async () => {
+    const url = `/api/pro/polyquant-live?lang=${encodeURIComponent(currentLang)}`;
+    const res = await fetch(url, { headers: authHeaders() });
+    renderPaidOr402($("polyquant-box"), "PolyQuant Live Signals (>15s Shield)", url, "x402_polyquant", "0.05", res.status, await res.json());
+  };
+  $("btn-rwa-live").onclick = async () => {
+    const url = `/api/pro/rwa-arb?lang=${encodeURIComponent(currentLang)}`;
+    const res = await fetch(url, { headers: authHeaders() });
+    renderPaidOr402($("rwa-box"), "24/7 Solana RWA Parity Arbitrage", url, "x402_alpha", "0.03", res.status, await res.json());
+  };
+  $("btn-clmm-run").onclick = async () => {
+    const tok = ($("clmm-token").value || "SOL").trim();
+    const cap = Number($("clmm-cap").value || 2000);
+    const url = `/api/pro/clmm-range?token=${encodeURIComponent(tok)}&capital_usd=${cap}&lang=${encodeURIComponent(currentLang)}`;
+    const res = await fetch(url, { headers: authHeaders() });
+    renderPaidOr402($("clmm-box"), `CLMM 7-Width Frontier (${tok})`, url, "x402_alpha", "0.03", res.status, await res.json());
+  };
+  $("btn-check-key").onclick = async () => {
+    const res = await fetch("/api/keys/status", { headers: authHeaders() });
+    const data = await res.json();
+    $("key-status-badge").textContent = res.ok ? `${data.plan}: ${data.credits_remaining} credits` : "Invalid Key";
+  };
+
+  if (params.get("token")) $("token-input").value = params.get("token");
 
   loadI18n(currentLang).then(() => {
     loadHealth();
     runQuickAudit();
     loadAlphaPreviews();
-    loadBroadcastPreview();
+    loadTrendingSeo();
   });
 })();

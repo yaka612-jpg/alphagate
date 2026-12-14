@@ -4,6 +4,7 @@
 - **Remote MCP Endpoint:** https://alphagate402.xyz/mcp
 - **x402 Discovery Manifest:** https://alphagate402.xyz/.well-known/x402.json
 - **Solana Actions (Blinks):** https://alphagate402.xyz/actions.json
+- **Glama MCP Directory:** [Listed on Glama MCP Servers](https://glama.ai/mcp/servers)
 
 Zero-external-dependency Python 3.9+ commercial API gateway, `x402` Solana USDC micropayment receiver, Jupiter `platformFeeBps` Safe Swap & Blink monetizer, 8-language programmatic SEO storefront, dual-mode MCP server, and read-only `PolyQuant` 15s-shielded signal bridge.
 

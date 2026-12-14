@@ -448,6 +448,62 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertEqual(st_bc, 200)
         self.assertEqual(len(json.loads(raw_bc)["messages"]), 8)
 
+    def test_11_micropay_build_tx_all_plans(self) -> None:
+        expected = {
+            "x402_dossier": 0.02,
+            "x402_alpha": 0.03,
+            "x402_polyquant": 0.05,
+            "credit_pack": 10.0,
+            "pro_monthly": 19.0,
+        }
+        for plan, price in expected.items():
+            st, _, raw = self._req("/api/pay/build-tx", method="POST", body={"plan": plan})
+            self.assertEqual(st, 200)
+            data = json.loads(raw)
+            self.assertAlmostEqual(data["amount_usdc"], price, places=4)
+            self.assertEqual(data["recipient"], TEST_MERCHANT)
+
+    def test_12_trending_seo_harvester_expands_sitemap_and_reports(self) -> None:
+        from alphagate.trending_seo import harvest_trending_solana_tokens
+
+        trend_mint = b58encode(b"\x55" * 32)
+        mock_payload = {
+            "data": [
+                {
+                    "attributes": {
+                        "name": "MOODENG / SOL",
+                        "reserve_in_usd": "450000",
+                        "base_token_price_usd": "0.18",
+                        "volume_usd": {"h24": "1200000"},
+                    },
+                    "relationships": {"base_token": {"data": {"id": f"solana_{trend_mint}"}}},
+                }
+            ],
+            "included": [
+                {
+                    "type": "token",
+                    "id": f"solana_{trend_mint}",
+                    "attributes": {"symbol": "MOODENG", "name": "Moo Deng", "price_usd": "0.18"},
+                }
+            ],
+        }
+        res = harvest_trending_solana_tokens(self.settings, self.store, fetcher=lambda _u: mock_payload)
+        self.assertEqual(res["harvested"], 1)
+
+        st_sm, _, raw_sm = self._req("/sitemap.xml")
+        self.assertEqual(st_sm, 200)
+        self.assertIn("/report/ko/MOODENG", raw_sm.decode("utf-8"))
+
+        st_ko, _, raw_ko = self._req("/report/ko/MOODENG")
+        self.assertEqual(st_ko, 200)
+        self.assertIn(trend_mint, raw_ko.decode("utf-8"))
+
+        st_tr, _, raw_tr = self._req("/api/seo/trending?lang=vi")
+        self.assertEqual(st_tr, 200)
+        tr = json.loads(raw_tr)
+        self.assertGreaterEqual(tr["discovered_tokens_count"], 1)
+        self.assertGreater(tr["total_indexed_seo_pages"], 150)
+
 
 if __name__ == "__main__":
     unittest.main()

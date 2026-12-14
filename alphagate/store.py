@@ -82,7 +82,17 @@ class AlphaGateStore:
                         ip_day TEXT PRIMARY KEY,
                         count INTEGER NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS discovered_tokens (
+                        mint TEXT PRIMARY KEY,
+                        symbol TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        price_usd REAL NOT NULL DEFAULT 0.0,
+                        tvl_usd REAL NOT NULL DEFAULT 0.0,
+                        volume_24h_usd REAL NOT NULL DEFAULT 0.0,
+                        updated_at REAL NOT NULL
+                    );
                     CREATE INDEX IF NOT EXISTS idx_revenue_created ON revenue_events(created_at);
+                    CREATE INDEX IF NOT EXISTS idx_disc_symbol ON discovered_tokens(symbol);
                     """
                 )
             finally:
@@ -433,3 +443,95 @@ class AlphaGateStore:
                 "cache_misses": self._cache_misses,
                 "cache_hit_rate_pct": hit_rate,
             }
+
+    # ---------------- Auto-SEO Discovered Trending Tokens ----------------
+
+    def upsert_discovered_tokens(self, tokens: list[dict[str, Any]], max_rows: int = 350) -> int:
+        if not tokens:
+            return 0
+        now = time.time()
+        inserted = 0
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                for item in tokens:
+                    mint = str(item.get("mint") or "").strip()
+                    symbol = str(item.get("symbol") or "").strip()
+                    name = str(item.get("name") or symbol).strip()
+                    if not mint or not symbol:
+                        continue
+                    conn.execute(
+                        """
+                        INSERT INTO discovered_tokens (mint, symbol, name, price_usd, tvl_usd, volume_24h_usd, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(mint) DO UPDATE SET
+                            symbol = excluded.symbol,
+                            name = excluded.name,
+                            price_usd = excluded.price_usd,
+                            tvl_usd = excluded.tvl_usd,
+                            volume_24h_usd = excluded.volume_24h_usd,
+                            updated_at = excluded.updated_at
+                        """,
+                        (
+                            mint,
+                            symbol,
+                            name,
+                            float(item.get("price_usd") or 0.0),
+                            float(item.get("tvl_usd") or 0.0),
+                            float(item.get("volume_24h_usd") or 0.0),
+                            now,
+                        ),
+                    )
+                    inserted += 1
+                conn.execute(
+                    """
+                    DELETE FROM discovered_tokens
+                    WHERE mint NOT IN (
+                        SELECT mint FROM discovered_tokens ORDER BY updated_at DESC LIMIT ?
+                    )
+                    """,
+                    (int(max_rows),),
+                )
+                conn.execute("COMMIT;")
+            finally:
+                conn.close()
+        return inserted
+
+    def list_discovered_tokens(self, limit: int = 250) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT mint, symbol, name, price_usd, tvl_usd, volume_24h_usd, updated_at
+                    FROM discovered_tokens
+                    ORDER BY updated_at DESC, tvl_usd DESC
+                    LIMIT ?
+                    """,
+                    (int(limit),),
+                ).fetchall()
+                return [dict(r) for r in rows]
+            finally:
+                conn.close()
+
+    def find_discovered_token(self, query: str) -> dict[str, Any] | None:
+        q = (query or "").strip()
+        if not q:
+            return None
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    """
+                    SELECT mint, symbol, name, price_usd, tvl_usd, volume_24h_usd, updated_at
+                    FROM discovered_tokens
+                    WHERE mint = ? OR UPPER(symbol) = UPPER(?)
+                    ORDER BY tvl_usd DESC
+                    LIMIT 1
+                    """,
+                    (q, q),
+                ).fetchone()
+                return dict(row) if row else None
+            finally:
+                conn.close()

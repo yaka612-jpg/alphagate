@@ -91,6 +91,19 @@ class AlphaGateEngines:
         if q in MINT_TO_META:
             meta = MINT_TO_META[q]
             return meta["mint"], meta["symbol"], meta
+        disc = self.store.find_discovered_token(q)
+        if disc:
+            return (
+                disc["mint"],
+                disc["symbol"],
+                {
+                    "symbol": disc["symbol"],
+                    "name": disc["name"],
+                    "mint": disc["mint"],
+                    "ref_price": disc.get("price_usd", 0.0),
+                    "tvl": disc.get("tvl_usd", 0.0),
+                },
+            )
         if is_valid_solana_address(q):
             return q, q[:6], {"symbol": q[:6], "name": f"Solana Token {q[:6]}", "mint": q, "ref_price": 0.0, "tvl": 0.0}
         raise ValueError(f"Unknown token symbol or invalid Solana mint address: {token_query}")

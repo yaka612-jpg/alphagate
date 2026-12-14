@@ -24,6 +24,7 @@ from .solana_pay import (
     verify_solana_usdc_transfer,
 )
 from .store import AlphaGateStore
+from .trending_seo import harvest_trending_solana_tokens
 
 STATIC_DIR = BASE_DIR / "static"
 
@@ -156,7 +157,14 @@ def make_handler(app: AlphaGateApp):
                     return
 
             if path == "/sitemap.xml":
-                xml = render_sitemap_xml(app.settings.public_base_url, [v["symbol"] for v in KNOWN_TOKENS.values()])
+                curated = [v["symbol"] for v in KNOWN_TOKENS.values()]
+                seen = {s.upper() for s in curated}
+                for item in app.store.list_discovered_tokens(limit=250):
+                    sym = str(item.get("symbol") or "").strip()
+                    if sym and sym.upper() not in seen:
+                        curated.append(sym)
+                        seen.add(sym.upper())
+                xml = render_sitemap_xml(app.settings.public_base_url, curated)
                 self._send_bytes(200, xml.encode("utf-8"), "application/xml; charset=utf-8")
                 return
 
@@ -336,6 +344,33 @@ def make_handler(app: AlphaGateApp):
                     self._send_json(400, {"error": str(exc)})
                 return
 
+            if path == "/api/seo/trending":
+                lang = self._resolve_req_lang(qs)
+                disc = app.store.list_discovered_tokens(limit=50)
+                curated_cnt = len(KNOWN_TOKENS)
+                total_tokens = curated_cnt + len(app.store.list_discovered_tokens(limit=350))
+                enriched = []
+                for it in disc[:20]:
+                    sym = it["symbol"]
+                    enriched.append(
+                        {
+                            **it,
+                            "seo_url": f"{app.settings.public_base_url}/report/{lang}/{sym}",
+                            "blink_url": f"{app.settings.public_base_url}/api/actions/swap?mint={it['mint']}&amount_usd=100&lang={lang}",
+                        }
+                    )
+                self._send_json(
+                    200,
+                    {
+                        "lang": lang,
+                        "curated_tokens": curated_cnt,
+                        "discovered_tokens_count": len(disc),
+                        "total_indexed_seo_pages": len(SUPPORTED_LANGS) * (1 + total_tokens) + 1,
+                        "tokens": enriched,
+                    },
+                )
+                return
+
             if path == "/api/keys/status":
                 raw_key = extract_api_key(self._headers_dict(), {"api_key": (qs.get("api_key") or [""])[0]})
                 info = app.store.inspect_api_key(raw_key or "")
@@ -484,11 +519,32 @@ def make_handler(app: AlphaGateApp):
                     self._send_json(400, {"error": str(exc)})
                 return
 
+            if path == "/api/seo/harvest":
+                if app.store.cache_get("seo_harvest_cooldown"):
+                    self._send_json(
+                        200,
+                        {
+                            "status": "cached_cooldown",
+                            "total_discovered_tokens": len(app.store.list_discovered_tokens(limit=350)),
+                        },
+                    )
+                    return
+                res = harvest_trending_solana_tokens(app.settings, app.store)
+                app.store.cache_set("seo_harvest_cooldown", True, ttl_sec=120.0)
+                self._send_json(200, {"status": "ok", **res})
+                return
+
             if path in ("/api/pay/build-tx", "/api/actions/subscribe"):
                 plan = str(body.get("plan") or (qs.get("plan") or ["pro_monthly"])[0]).strip()
                 payer = str(body.get("payer") or body.get("account") or "").strip()
-                is_pro = plan == "pro_monthly"
-                amount_usdc = app.settings.pro_monthly_usdc if is_pro else app.settings.credit_pack_usdc
+                plan_prices = {
+                    "x402_dossier": app.settings.x402_price_dossier_usdc,
+                    "x402_alpha": app.settings.x402_price_alpha_usdc,
+                    "x402_polyquant": app.settings.x402_price_polyquant_usdc,
+                    "credit_pack": app.settings.credit_pack_usdc,
+                    "pro_monthly": app.settings.pro_monthly_usdc,
+                }
+                amount_usdc = float(plan_prices.get(plan, app.settings.credit_pack_usdc))
                 memo = f"AlphaGate:{plan}"
                 tx_pack = build_unsigned_usdc_checkout_tx(
                     rpc_client=app.rpc,
