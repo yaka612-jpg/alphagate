@@ -51,7 +51,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "alphagate_polyquant_track_record",
-        "description": "[FREE] Returns verified closed Polymarket PROFIT_LOCK wins with truncated on-chain order proofs, 30-min delayed signals, and count of fresh live whale/weather signals waiting in paid tier.",
+        "description": "[FREE] Returns auto-updated verified closed Polymarket PROFIT_LOCK wins (anonymized ROI & price bands; live copy-feed is private).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -61,7 +61,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "alphagate_full_trap_dossier",
-        "description": "[PAID: 0.02 USDC via x402 or 1 API Credit] Full 4-step Solana RPC Token-2022 audit (permanentDelegate, transferFee, mint/freeze authority), Top-10 whale concentration, wash-trade check, and Kyle's Lambda exit slippage.",
+        "description": "[PAID: 0.5 USDC via x402 or 1 API Credit] Full 4-step Solana RPC Token-2022 audit (permanentDelegate, transferFee, mint/freeze authority), Top-10 whale concentration, wash-trade check, and Kyle's Lambda exit slippage.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -76,24 +76,12 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "alphagate_rwa_and_clmm_alpha",
-        "description": "[PAID: 0.03 USDC via x402 or 1 API Credit] Live 24/7 Solana tokenized stock (NVDAx/TSLAx/SPYx/AAPLx) parity arbitrage spreads AND 7-width CLMM optimal LP range with 7-day survival probability.",
+        "description": "[PAID: 0.03 USDC via x402 or 1 API Credit] Live 24/7 Solana tokenized stock (NVDAx/TSLAx/SPYx/AAPLx) parity table AND 7-width CLMM optimal LP range with 7-day survival probability.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "token": {"type": "string", "default": "SOL", "description": "Token for CLMM range optimization"},
                 "capital_usd": {"type": "number", "default": 2000.0},
-                "lang": {"type": "string", "enum": list(SUPPORTED_LANGS), "default": "en"},
-                "api_key": {"type": "string"},
-                "payment_signature": {"type": "string"},
-            },
-        },
-    },
-    {
-        "name": "alphagate_polyquant_live_signals",
-        "description": "[PAID: 0.05 USDC via x402 or 2 API Credits] Real-time (15s self-execution shielded) Polymarket 29-Whale Sharp Consensus, 119-Member METAR Weather Edge & NegRisk arbitrage feed.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
                 "lang": {"type": "string", "enum": list(SUPPORTED_LANGS), "default": "en"},
                 "api_key": {"type": "string"},
                 "payment_signature": {"type": "string"},
@@ -285,19 +273,14 @@ def handle_mcp_jsonrpc(
                 return {"jsonrpc": "2.0", "id": req_id, "result": {"content": [{"type": "text", "text": json.dumps({"billing": info, "rwa_arbitrage": rwa, "clmm_optimizer": clmm}, indent=2, ensure_ascii=False)}]}}
 
             if name == "alphagate_polyquant_live_signals":
-                ok, info = authorize_paid_access(
-                    settings, store, rpc_client, req_headers, args,
-                    price_usdc=settings.x402_price_polyquant_usdc,
-                    credit_cost=2,
-                    endpoint="/api/pro/polyquant-live",
-                    description="Real-time 15s-shielded PolyQuant 29-whale & METAR weather signals",
-                    lang=lang,
-                )
-                if not ok:
-                    return {"jsonrpc": "2.0", "id": req_id, "result": {"isError": True, "content": [{"type": "text", "text": json.dumps(info, indent=2, ensure_ascii=False)}]}}
-                res = polyquant.get_live_alpha_feed(lang=lang)
-                res["billing"] = info
-                return {"jsonrpc": "2.0", "id": req_id, "result": {"content": [{"type": "text", "text": json.dumps(res, indent=2, ensure_ascii=False)}]}}
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "isError": True,
+                        "content": [{"type": "text", "text": json.dumps({"disabled": True, "error": "Live PolyQuant signal unlocking is private and currently closed."}, ensure_ascii=False)}],
+                    },
+                }
 
             return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Unknown MCP tool: {name}"}}
         except Exception as exc:

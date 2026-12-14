@@ -188,9 +188,7 @@ def make_handler(app: AlphaGateApp):
                         "languages": list(SUPPORTED_LANGS),
                         "endpoints": [
                             {"path": "/api/pro/dossier", "method": "GET", "priceUsdc": s.x402_price_dossier_usdc, "description": "Full Token-2022, whale & Kyle's Lambda exit audit"},
-                            {"path": "/api/pro/rwa-arb", "method": "GET", "priceUsdc": s.x402_price_alpha_usdc, "description": "Live 9-asset Solana tokenized stock parity arbitrage table"},
                             {"path": "/api/pro/clmm-range", "method": "GET", "priceUsdc": s.x402_price_alpha_usdc, "description": "7-width CLMM optimal LP range & 7d survival frontier"},
-                            {"path": "/api/pro/polyquant-live", "method": "GET", "priceUsdc": s.x402_price_polyquant_usdc, "description": "15s-shielded live Polymarket 29-whale consensus & METAR weather feed"},
                         ],
                         "mcpEndpoint": f"{s.public_base_url}/mcp",
                     },
@@ -325,7 +323,7 @@ def make_handler(app: AlphaGateApp):
 
             if path == "/api/free/rwa-preview":
                 lang = self._resolve_req_lang(qs)
-                self._send_json(200, app.engines.scan_rwa_arbitrage(lang=lang, paid=False))
+                self._send_json(200, app.engines.scan_rwa_arbitrage(lang=lang, paid=True))
                 return
 
             if path == "/api/free/polyquant-proof":
@@ -405,19 +403,7 @@ def make_handler(app: AlphaGateApp):
 
             if path == "/api/pro/rwa-arb":
                 lang = self._resolve_req_lang(qs)
-                ok, info = authorize_paid_access(
-                    app.settings, app.store, app.rpc, self._headers_dict(), {},
-                    price_usdc=app.settings.x402_price_alpha_usdc,
-                    credit_cost=1,
-                    endpoint="/api/pro/rwa-arb",
-                    description="Live 9-asset Solana RWA & tokenized stock arbitrage scanner",
-                    lang=lang,
-                )
-                if not ok:
-                    self._send_json(402, info, extra_headers={"X-Payment-Required": "x402"})
-                    return
                 res = app.engines.scan_rwa_arbitrage(lang=lang, paid=True)
-                res["billing"] = info
                 self._send_json(200, res)
                 return
 
@@ -445,21 +431,13 @@ def make_handler(app: AlphaGateApp):
                 return
 
             if path == "/api/pro/polyquant-live":
-                lang = self._resolve_req_lang(qs)
-                ok, info = authorize_paid_access(
-                    app.settings, app.store, app.rpc, self._headers_dict(), {},
-                    price_usdc=app.settings.x402_price_polyquant_usdc,
-                    credit_cost=2,
-                    endpoint="/api/pro/polyquant-live",
-                    description="Real-time 15s-shielded PolyQuant 29-whale & METAR weather feed",
-                    lang=lang,
+                self._send_json(
+                    403,
+                    {
+                        "disabled": True,
+                        "error": "Live PolyQuant signal feed is private and currently closed for public unlocking.",
+                    },
                 )
-                if not ok:
-                    self._send_json(402, info, extra_headers={"X-Payment-Required": "x402"})
-                    return
-                res = app.polyquant.get_live_alpha_feed(lang=lang)
-                res["billing"] = info
-                self._send_json(200, res)
                 return
 
             self._send_json(404, {"error": f"Unknown route: {path}"})

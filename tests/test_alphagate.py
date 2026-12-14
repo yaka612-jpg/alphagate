@@ -306,11 +306,11 @@ class AlphaGateTestSuite(unittest.TestCase):
         accept = payload["accepts"][0]
         self.assertEqual(accept["payTo"], TEST_MERCHANT)
         self.assertEqual(accept["asset"], self.settings.usdc_mint)
-        self.assertEqual(accept["maxAmountRequired"], "20000")  # 0.02 USDC
+        self.assertEqual(accept["maxAmountRequired"], "500000")  # 0.50 USDC
 
     def test_05_x402_payment_unlocks_and_blocks_replay(self) -> None:
         sig = "5x402ValidSolanaSignature11111111111111111111111111111111111111111"
-        self.rpc.register_usdc_tx(sig, 0.02)
+        self.rpc.register_usdc_tx(sig, 0.50)
 
         # First call succeeds via X-Payment-Signature
         st1, _, raw1 = self._req(f"/api/pro/dossier?token={TRAP_MINT}&lang=zh-TW", headers={"X-Payment-Signature": sig})
@@ -325,14 +325,19 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertEqual(st2, 402)
         self.assertIn("Replay rejected", json.loads(raw2)["error"])
 
-    def test_06_x402_base64_header_accepted(self) -> None:
+    def test_06_x402_base64_header_and_free_rwa(self) -> None:
+        # All 9 RWA stock spreads are now 100% FREE
+        st_rwa, _, raw_rwa = self._req("/api/free/rwa-preview?lang=zh-TW")
+        self.assertEqual(st_rwa, 200)
+        self.assertEqual(json.loads(raw_rwa)["total_assets"], 9)
+
+        # Base64 X-PAYMENT header unlocks CLMM optimizer (0.03 USDC)
         sig = "5x402Base64HeaderSig222222222222222222222222222222222222222222222"
         self.rpc.register_usdc_tx(sig, 0.03)
         b64_hdr = base64.b64encode(json.dumps({"payload": {"signature": sig}}).encode()).decode()
-        st, _, raw = self._req("/api/pro/rwa-arb?lang=en", headers={"X-PAYMENT": b64_hdr})
+        st, _, raw = self._req("/api/pro/clmm-range?token=SOL", headers={"X-PAYMENT": b64_hdr})
         self.assertEqual(st, 200)
-        data = json.loads(raw)
-        self.assertEqual(data["total_assets"], 9)
+        self.assertEqual(len(json.loads(raw)["frontier"]), 7)
 
     def test_07_purchase_api_key_credits_and_atomic_decrement(self) -> None:
         sig = "5KeyPurchase10UsdcSig33333333333333333333333333333333333333333333"
@@ -362,8 +367,8 @@ class AlphaGateTestSuite(unittest.TestCase):
         rev = self.store.get_revenue_summary()
         self.assertGreaterEqual(rev["realized_usdc_30d"], 10.0)
 
-    def test_08_polyquant_15s_front_run_shield_and_free_delay(self) -> None:
-        # Free proof: shows closed PROFIT_LOCK win + 3600s old trade, hides 45s & 5s trades
+    def test_08_polyquant_showcase_only_and_live_locked(self) -> None:
+        # Free showcase returns auto-updating closed PROFIT_LOCK wins only (no open trades)
         st_free, _, raw_free = self._req("/api/free/polyquant-proof?lang=zh-TW")
         self.assertEqual(st_free, 200)
         free_text = raw_free.decode("utf-8")
@@ -371,33 +376,26 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertEqual(len(free_data["verified_profit_locks"]), 1)
         self.assertEqual(free_data["verified_profit_locks"][0]["roi_pct"], "+48%")
         self.assertEqual(free_data["verified_profit_locks"][0]["pick"], "Over")
-        self.assertEqual(len(free_data["delayed_signals"]), 1)
-        self.assertEqual(free_data["locked_fresh_signals_count"], 1)
-        self.assertEqual(free_data["shielded_executing_count"], 1)
+        self.assertEqual(free_data["delayed_signals"], [])
+        self.assertFalse(free_data["live_unlock_enabled"])
 
-        # Paid live feed: shows 45s & 3600s trades, STILL WITHHOLDS 5s trade!
+        # Live PolyQuant endpoint is strictly disabled (HTTP 403) even with a payment signature
         sig = "5PolyQuantLiveSig444444444444444444444444444444444444444444444444"
         self.rpc.register_usdc_tx(sig, 0.05)
         st_paid, _, raw_paid = self._req("/api/pro/polyquant-live?lang=ko", headers={"X-Payment-Signature": sig})
-        self.assertEqual(st_paid, 200)
-        paid_text = raw_paid.decode("utf-8")
-        paid_data = json.loads(paid_text)
-        markets = [item["market"] for item in paid_data["live_signals"]]
-        self.assertIn("Paid Live Weather Edge", markets)
-        self.assertNotIn("Shielded 5s Executing Trade", markets)
-        self.assertEqual(paid_data["shielded_executing_count"], 1)
+        self.assertEqual(st_paid, 403)
+        self.assertTrue(json.loads(raw_paid)["disabled"])
 
-        # Strict zero-leak privacy assertions across BOTH free and paid responses
+        # Strict zero-leak privacy assertions
         for forbidden in ("0x4a04", "order_id", "order_proof", "chubbytoro", "$+0.51", "鎖利 $+", "live_vps_state", "whale_uids"):
             self.assertNotIn(forbidden, free_text)
-            self.assertNotIn(forbidden, paid_text)
 
     def test_09_mcp_jsonrpc_free_and_paid_tools(self) -> None:
-        # List 6 tools
+        # List 5 active tools (polyquant live signals locked/private)
         st, _, raw = self._req("/mcp", method="POST", body={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         self.assertEqual(st, 200)
         tools = json.loads(raw)["result"]["tools"]
-        self.assertEqual(len(tools), 6)
+        self.assertEqual(len(tools), 5)
 
         # Free tool succeeds
         st_f, _, raw_f = self._req(
@@ -419,9 +417,9 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertTrue(res_p["isError"])
         self.assertIn("x402Version", res_p["content"][0]["text"])
 
-        # Paid tool with valid payment_signature succeeds
+        # Paid tool with valid 0.50 USDC payment_signature succeeds
         sig = "5McpPaidSig555555555555555555555555555555555555555555555555555555"
-        self.rpc.register_usdc_tx(sig, 0.02)
+        self.rpc.register_usdc_tx(sig, 0.50)
         st_ok, _, raw_ok = self._req(
             "/mcp",
             method="POST",
@@ -460,7 +458,7 @@ class AlphaGateTestSuite(unittest.TestCase):
 
     def test_11_micropay_build_tx_all_plans(self) -> None:
         expected = {
-            "x402_dossier": 0.02,
+            "x402_dossier": 0.50,
             "x402_alpha": 0.03,
             "x402_polyquant": 0.05,
             "credit_pack": 10.0,

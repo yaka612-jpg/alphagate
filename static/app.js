@@ -288,9 +288,8 @@
     $("token-input").placeholder = uiStrings.search_placeholder || "BONK, SOL, NVDAx...";
     $("btn-scan").textContent = `🔍 ${uiStrings.cta_scan}`;
     $("whales-card-title").textContent = uiStrings.whales_card_title;
-    $("btn-simple-polyquant").textContent = uiStrings.whales_unlock_btn;
+    $("whales-private-note").textContent = uiStrings.whales_private_note || "";
     $("rwa-card-title").textContent = uiStrings.rwa_card_title;
-    $("btn-simple-rwa").textContent = uiStrings.rwa_unlock_btn;
     $("brand-tagline").textContent = uiStrings.brand_tagline;
     $("tab-btn-keys").textContent = uiStrings.tab_keys;
     $("tab-btn-growth").textContent = uiStrings.tab_growth;
@@ -371,9 +370,9 @@
       <div class="grid-2">
         ${swapActionHtml}
         <div class="sub-card">
-          <h4>${esc(uiStrings?.deep_box_title || "Deep Audit (0.02 USDC)")}</h4>
+          <h4>${esc(uiStrings?.deep_box_title || "Deep Audit (0.5 USDC)")}</h4>
           <ul class="clean-list">${bullets}</ul>
-          <button class="btn accent full" id="btn-unlock-dossier-inline" type="button">🔓 ${esc(uiStrings?.cta_unlock_x402 || "Unlock Full Dossier (0.02 USDC)")}</button>
+          <button class="btn accent full" id="btn-unlock-dossier-inline" type="button">🔓 ${esc(uiStrings?.cta_unlock_x402 || "Unlock Full Dossier (0.5 USDC)")}</button>
         </div>
       </div>
     `;
@@ -428,7 +427,7 @@
     if (res.status === 200) {
       renderUnlockedDossier(box, data);
     } else {
-      renderFriendlyPaywall(box, `${token} Full Trap Dossier`, url, "x402_dossier", "0.02", data, (okData) => renderUnlockedDossier(box, okData));
+      renderFriendlyPaywall(box, `${token} Full Trap Dossier`, url, "x402_dossier", "0.5", data, (okData) => renderUnlockedDossier(box, okData));
     }
   }
 
@@ -445,10 +444,25 @@
       .join("");
     $("simple-polyquant-box").innerHTML = winsHtml || `<div class="muted">No closed profit-locks yet.</div>`;
 
-    const rwaRows = (rwa.visible_assets || [])
-      .map((a) => `<tr><td><strong>${esc(a.symbol)}</strong></td><td>${fmtPrice(a.dex_price_usd)}</td><td><span class="chip">${esc(a.spread_bps)} bps</span></td></tr>`)
+    const rwaList = rwa.assets || rwa.visible_assets || [];
+    const rwaRows = rwaList
+      .map((a) => `
+        <tr>
+          <td><strong>${esc(a.symbol)}</strong></td>
+          <td>${fmtPrice(a.dex_price_usd)} <span class="muted">/ ${fmtPrice(a.wall_street_ref_usd)}</span></td>
+          <td><span class="chip">${esc(a.spread_bps)} bps</span></td>
+          <td><button class="btn secondary small rwa-swap-pick" data-sym="${esc(a.symbol)}" type="button">⚡ Swap</button></td>
+        </tr>
+      `)
       .join("");
-    $("simple-rwa-box").innerHTML = `<table><thead><tr><th>Stock</th><th>Solana DEX</th><th>Spread</th></tr></thead><tbody>${rwaRows}</tbody></table>`;
+    $("simple-rwa-box").innerHTML = `<table><thead><tr><th>Stock</th><th>DEX / Spot</th><th>Spread</th><th></th></tr></thead><tbody>${rwaRows}</tbody></table>`;
+    $("simple-rwa-box").querySelectorAll(".rwa-swap-pick").forEach((btn) => {
+      btn.onclick = () => {
+        $("token-input").value = btn.dataset.sym;
+        runQuickAudit();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      };
+    });
   }
 
   function renderSeoAndMcp(health) {
@@ -554,24 +568,6 @@
   $("btn-connect-wallet").onclick = connectPhantom;
   $("btn-scan").onclick = runQuickAudit;
   $("token-input").addEventListener("keydown", (e) => { if (e.key === "Enter") runQuickAudit(); });
-
-  $("btn-simple-polyquant").onclick = async () => {
-    const box = $("simple-polyquant-live");
-    const url = `/api/pro/polyquant-live?lang=${encodeURIComponent(currentLang)}`;
-    const res = await fetch(url, { headers: authHeaders() });
-    const data = await res.json();
-    if (res.status === 200) renderUnlockedPolyquant(box, data);
-    else renderFriendlyPaywall(box, "PolyQuant Live Whale Signals", url, "x402_polyquant", "0.05", data, (ok) => renderUnlockedPolyquant(box, ok));
-  };
-
-  $("btn-simple-rwa").onclick = async () => {
-    const box = $("simple-rwa-live");
-    const url = `/api/pro/rwa-arb?lang=${encodeURIComponent(currentLang)}`;
-    const res = await fetch(url, { headers: authHeaders() });
-    const data = await res.json();
-    if (res.status === 200) renderUnlockedRwa(box, data);
-    else renderFriendlyPaywall(box, "All 9 Solana RWA Stock Spreads", url, "x402_alpha", "0.03", data, (ok) => renderUnlockedRwa(box, ok));
-  };
 
   document.querySelectorAll(".tab").forEach((btn) => {
     btn.onclick = () => {

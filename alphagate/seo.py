@@ -111,7 +111,7 @@ def render_seo_token_report_html(
         <div class="stat"><small>Safety Score</small><strong>{score} / 100</strong></div>
         <div class="stat"><small>Price (USD)</small><strong>${price:.6g}</strong></div>
         <div class="stat"><small>Top Pool TVL</small><strong>${tvl:,.0f}</strong></div>
-        <div class="stat"><small>x402 Deep Audit</small><strong>{preview.get("unlock_x402_price_usdc", 0.02)} USDC</strong></div>
+        <div class="stat"><small>x402 Deep Audit</small><strong>{preview.get("unlock_x402_price_usdc", 0.50)} USDC</strong></div>
       </div>
       <div class="actions">
         {swap_cta_html}

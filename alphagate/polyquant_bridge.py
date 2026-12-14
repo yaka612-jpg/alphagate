@@ -229,35 +229,13 @@ class PolyQuantBridge:
             if len(verified_wins) >= 6:
                 break
 
-        trades = state.get("trades") if isinstance(state.get("trades"), list) else []
-        delayed_public: list[dict[str, Any]] = []
-        locked_fresh_count = 0
-        shielded_count = 0
-
-        for t in reversed(trades[-40:]):
-            if not isinstance(t, dict):
-                continue
-            ts_val = _parse_ts(t.get("ts"))
-            age = now - ts_val if ts_val > 0 else free_delay + 1
-            if age < protect_sec:
-                shielded_count += 1
-            elif age < free_delay:
-                locked_fresh_count += 1
-            elif len(delayed_public) < 5:
-                delayed_public.append(self._sanitize_signal(t, age, norm_lang, is_sell=False))
-
         return {
             "feed": "PolyQuant Institutional Alpha v3",
-            "tier": "free_preview",
+            "tier": "public_showcase",
             "lang": norm_lang,
-            "protect_delay_sec": protect_sec,
-            "free_delay_sec": free_delay,
+            "live_unlock_enabled": False,
             "verified_profit_locks": verified_wins,
-            "delayed_signals": delayed_public,
-            "locked_fresh_signals_count": locked_fresh_count,
-            "shielded_executing_count": shielded_count,
-            "unlock_x402_price_usdc": self.settings.x402_price_polyquant_usdc,
-            "unlock_endpoint": "/api/pro/polyquant-live",
+            "delayed_signals": [],
         }
 
     def get_live_alpha_feed(self, lang: str = "en") -> dict[str, Any]:
