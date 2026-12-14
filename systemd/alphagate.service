@@ -1,0 +1,26 @@
+[Unit]
+Description=AlphaGate 8-Language Solana x402 Gateway & PolyQuant Read-Only Signal API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/home/root/alphagate
+ExecStart=/usr/bin/python3 -u /home/root/alphagate/server.py
+Restart=always
+RestartSec=3
+
+# Strict resource isolation to protect poly-quant.service on 1 vCPU / 1GB RAM Vultr VPS
+Nice=10
+CPUQuota=35%
+MemoryHigh=140M
+MemoryMax=180M
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+
+# Kernel-level read-only guarantee for PolyQuant state directory
+ReadOnlyPaths=/home/root/pred_arb_bot/data
+
+[Install]
+WantedBy=multi-user.target

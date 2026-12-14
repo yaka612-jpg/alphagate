@@ -1,0 +1,9 @@
+{
+    email yaka1.yt1@gmail.com
+    acme_ca https://acme-v02.api.letsencrypt.org/directory
+}
+
+alphagate402.xyz, www.alphagate402.xyz {
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:8795
+}

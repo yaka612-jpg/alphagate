@@ -1,0 +1,453 @@
+"""Comprehensive offline unit & HTTP integration tests for AlphaGate."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import tempfile
+import time
+import unittest
+from datetime import datetime, timezone
+from email.parser import BytesParser
+from pathlib import Path
+from typing import Any
+
+from alphagate.app import AlphaGateApp, make_handler
+from alphagate.config import Settings
+from alphagate.engines import KNOWN_TOKENS, AlphaGateEngines
+from alphagate.i18n import SUPPORTED_LANGS, localize_audit_summary, resolve_lang
+from alphagate.polyquant_bridge import PolyQuantBridge
+from alphagate.solana_pay import b58encode
+from alphagate.store import AlphaGateStore
+
+TEST_MERCHANT = "2AQdpHJ2JpcEgPiATUXjQxA8QmafFegfQwSLWSprPicm"
+TEST_PAYER = "H8sMJSCQxfKiFTCfDR3DUMLPwcRbM61LGFJ8N4dK3WjS"
+TRAP_MINT = b58encode(b"\x77" * 32)
+
+
+class MockRPCClient:
+    """Deterministic offline Solana RPC mock for testing x402, SPL audits & replay guards."""
+
+    def __init__(self, merchant: str, usdc_mint: str) -> None:
+        self.merchant = merchant
+        self.usdc_mint = usdc_mint
+        self.txs: dict[str, dict[str, Any]] = {}
+
+    def register_usdc_tx(self, sig: str, amount_usdc: float, age_sec: int = 30) -> None:
+        raw = int(round(amount_usdc * 1_000_000))
+        self.txs[sig] = {
+            "slot": 310_000_000,
+            "blockTime": int(time.time()) - age_sec,
+            "meta": {
+                "err": None,
+                "preTokenBalances": [
+                    {"accountIndex": 1, "mint": self.usdc_mint, "owner": self.merchant, "uiTokenAmount": {"amount": "1000000"}}
+                ],
+                "postTokenBalances": [
+                    {"accountIndex": 1, "mint": self.usdc_mint, "owner": self.merchant, "uiTokenAmount": {"amount": str(1_000_000 + raw)}}
+                ],
+            },
+            "transaction": {"message": {"accountKeys": [{"pubkey": TEST_PAYER}]}},
+        }
+
+    def call(self, method: str, params: list[Any] | None = None) -> Any:
+        params = params or []
+        if method == "getTransaction":
+            return self.txs.get(params[0])
+        if method == "getLatestBlockhash":
+            return {"value": {"blockhash": "11111111111111111111111111111111"}}
+        return None
+
+    def inspect_mint_onchain(self, mint: str) -> dict[str, Any]:
+        if mint == TRAP_MINT:
+            return {
+                "mint": mint,
+                "onchain_rpc_verified": True,
+                "token_program": "spl-token-2022",
+                "is_token_2022": True,
+                "mint_authority": "EvilMintAuth11111111111111111111111111111111",
+                "freeze_authority": None,
+                "decimals": 6,
+                "extensions": ["permanentDelegate", "transferFeeConfig"],
+            }
+        return {
+            "mint": mint,
+            "onchain_rpc_verified": True,
+            "token_program": "spl-token",
+            "is_token_2022": False,
+            "mint_authority": None,
+            "freeze_authority": None,
+            "decimals": 6,
+            "extensions": [],
+        }
+
+    def get_top10_whale_pct(self, mint: str, supply_raw: Any = None) -> float:
+        return 72.5 if mint == TRAP_MINT else 18.2
+
+
+def _mock_market_fetcher(mint: str) -> dict[str, Any]:
+    if mint == TRAP_MINT:
+        return {
+            "symbol": "RUGX",
+            "name": "Rug Trap Token",
+            "price_usd": 0.012,
+            "tvl_usd": 12_000.0,
+            "volume_24h_usd": 480_000.0,
+            "buys_24h": 95,
+            "sells_24h": 5,
+            "pool_address": "PoolTrap111",
+            "data_source": "live",
+        }
+    return {
+        "symbol": "BONK" if mint == KNOWN_TOKENS["BONK"]["mint"] else "SOL",
+        "name": "Bonk" if mint == KNOWN_TOKENS["BONK"]["mint"] else "Solana",
+        "price_usd": 0.000032 if mint == KNOWN_TOKENS["BONK"]["mint"] else 195.0,
+        "tvl_usd": 18_500_000.0,
+        "volume_24h_usd": 9_500_000.0,
+        "buys_24h": 1400,
+        "sells_24h": 1350,
+        "pool_address": "PoolSafe111",
+        "data_source": "live",
+    }
+
+
+def _mock_swap_builder(in_mint: str, out_mint: str, amount_usd: float, user_pk: str | None, lang: str) -> dict[str, Any]:
+    gross = round(amount_usd * 50 / 10_000.0, 4)
+    return {
+        "source": "mock_jupiter",
+        "input_mint": in_mint,
+        "output_mint": out_mint,
+        "amount_usd": amount_usd,
+        "out_amount_raw": 123456789,
+        "price_impact_pct": 0.08,
+        "route_labels": ["Raydium CLMM"],
+        "slippage_bps": 50,
+        "platform_fee_bps": 50,
+        "gross_fee_usd": gross,
+        "est_net_integrator_fee_usd": round(gross * 0.8, 4),
+        "referral_account_configured": True,
+        "swap_transaction_b64": "mock_tx_b64" if user_pk else None,
+        "blink_url": f"http://127.0.0.1/api/actions/swap?mint={out_mint}&lang={lang}",
+        "jupiter_web_url": f"https://jup.ag/swap/{in_mint}-{out_mint}",
+    }
+
+
+class AlphaGateTestSuite(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.TemporaryDirectory()
+        tmp = Path(self.tmpdir.name)
+        self.now_ts = 1_800_000_000.0
+
+        # Create realistic PolyQuant state with 3 time-bucketed trades + 1 verified PROFIT_LOCK sell
+        pq_path = tmp / "poly_quant_state.json"
+        pq_state = {
+            "trades": [
+                {
+                    "ts": datetime.fromtimestamp(self.now_ts - 3600, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "strategy": "SMART_WALLET",
+                    "label": "Old Public Signal [Yes]",
+                    "avg_price": 0.52,
+                    "order_id": "0xold111111111111111111111",
+                    "reason": "Old consensus",
+                },
+                {
+                    "ts": datetime.fromtimestamp(self.now_ts - 45, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "strategy": "WEATHER",
+                    "label": "Paid Live Weather Edge [Yes]",
+                    "avg_price": 0.41,
+                    "order_id": "0xlive22222222222222222222",
+                    "reason": "119-member METAR +18% Edge",
+                },
+                {
+                    "ts": datetime.fromtimestamp(self.now_ts - 5, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "strategy": "SMART_WALLET",
+                    "label": "Shielded 5s Executing Trade [Red Wings]",
+                    "avg_price": 0.54,
+                    "order_id": "0xshield33333333333333333",
+                    "reason": "Must be withheld for 15s!",
+                },
+            ],
+            "sells": [
+                {
+                    "ts": datetime.fromtimestamp(self.now_ts - 600, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "status": "MATCHED",
+                    "strategy": "PROFIT_LOCK",
+                    "label": "Coventry vs Aston Villa O/U 2.5 [Over]",
+                    "avg_price": 0.86,
+                    "order_id": "0x4a04235980462dd4a85622abbc14e2b9ccb106d62e4fe3f4925161e62bd5f579",
+                    "reason": "Tiered TP +48%",
+                }
+            ],
+            "pos_hwm": {"p1": {"peak_bid": 0.72, "peak_gain_pct": 25.0, "armed": True}},
+        }
+        pq_path.write_text(json.dumps(pq_state), encoding="utf-8")
+
+        self.settings = Settings(
+            host="127.0.0.1",
+            port=0,
+            public_base_url="http://127.0.0.1:8795",
+            database_path=tmp / "alphagate.db",
+            merchant_solana_wallet=TEST_MERCHANT,
+            jupiter_referral_account=TEST_MERCHANT,
+            jupiter_fee_bps=50,
+            polyquant_state_path=str(pq_path),
+            polyquant_protect_delay_sec=15,
+            polyquant_free_delay_sec=1800,
+            free_daily_limit_per_ip=4,
+        )
+        self.store = AlphaGateStore(self.settings.database_path)
+        self.rpc = MockRPCClient(TEST_MERCHANT, self.settings.usdc_mint)
+        self.engines = AlphaGateEngines(
+            self.settings,
+            self.store,
+            rpc_client=self.rpc,
+            market_fetcher=_mock_market_fetcher,
+            swap_builder=_mock_swap_builder,
+        )
+        self.polyquant = PolyQuantBridge(self.settings, now_fn=lambda: self.now_ts)
+        self.app = AlphaGateApp(
+            self.settings,
+            store=self.store,
+            rpc_client=self.rpc,
+            engines=self.engines,
+            polyquant=self.polyquant,
+        )
+        self.handler_cls = make_handler(self.app)
+
+    def tearDown(self) -> None:
+        self.tmpdir.cleanup()
+
+    def _req(
+        self,
+        path: str,
+        method: str = "GET",
+        body: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict[str, str], bytes]:
+        raw_body = json.dumps(body).encode("utf-8") if body is not None else b""
+        hdr_lines = [f"{method} {path} HTTP/1.1", "Host: 127.0.0.1:8795"]
+        req_headers = dict(headers or {})
+        if body is not None:
+            req_headers.setdefault("Content-Type", "application/json")
+            req_headers["Content-Length"] = str(len(raw_body))
+        for k, v in req_headers.items():
+            hdr_lines.append(f"{k}: {v}")
+        raw_req = ("\r\n".join(hdr_lines) + "\r\n\r\n").encode("utf-8") + raw_body
+
+        rfile = io.BytesIO(raw_req)
+        wfile = io.BytesIO()
+
+        class _InMemoryHandler(self.handler_cls):
+            def __init__(self_h) -> None:
+                self_h.rfile = rfile
+                self_h.wfile = wfile
+                self_h.client_address = ("127.0.0.1", 55555)
+                self_h.server = None
+                self_h.request_version = "HTTP/1.1"
+                self_h.raw_requestline = self_h.rfile.readline(65537)
+                self_h.parse_request()
+                fn = getattr(self_h, f"do_{self_h.command}")
+                fn()
+
+        _InMemoryHandler()
+        raw_resp = wfile.getvalue()
+        head, _, resp_body = raw_resp.partition(b"\r\n\r\n")
+        status_line, _, header_block = head.partition(b"\r\n")
+        status_code = int(status_line.split(b" ", 2)[1])
+        parsed_hdrs = BytesParser().parsebytes(header_block)
+        resp_headers = {k.lower(): v for k, v in parsed_hdrs.items()}
+        return status_code, resp_headers, resp_body
+
+    def test_01_eight_language_resolution_and_localization(self) -> None:
+        self.assertEqual(len(SUPPORTED_LANGS), 8)
+        self.assertEqual(resolve_lang(accept_language="ko-KR,ko;q=0.9,en;q=0.8"), "ko")
+        self.assertEqual(resolve_lang(accept_language="zh-HK,zh-TW;q=0.9"), "zh-TW")
+        self.assertEqual(resolve_lang(path_lang="pt"), "pt-BR")
+        self.assertEqual(resolve_lang(query_lang="vi"), "vi")
+        for lang in SUPPORTED_LANGS:
+            summary = localize_audit_summary(
+                {"symbol": "BONK", "safety_score": 92, "swap_guard": "ALLOW", "tvl_usd": 18_500_000, "tier": "free_preview", "hidden_flags_count": 2},
+                lang,
+            )
+            self.assertIn("BONK", summary)
+            self.assertIn("92", summary)
+
+    def test_02_free_quick_audit_and_block_disables_swap(self) -> None:
+        status, _, raw = self._req("/api/free/quick-audit?token=BONK&lang=ko")
+        self.assertEqual(status, 200)
+        data = json.loads(raw)
+        self.assertEqual(data["swap_guard"], "ALLOW")
+        self.assertTrue(data["monetized_swap"]["enabled"])
+        self.assertEqual(data["lang"], "ko")
+
+        status2, _, raw2 = self._req(f"/api/free/quick-audit?token={TRAP_MINT}&lang=zh-TW")
+        self.assertEqual(status2, 200)
+        trap = json.loads(raw2)
+        self.assertEqual(trap["swap_guard"], "BLOCK")
+        self.assertFalse(trap["monetized_swap"]["enabled"])
+
+    def test_03_free_ip_daily_quota_enforced(self) -> None:
+        # Limit is 4/day in test settings; use a distinct X-Forwarded-For IP
+        hdr = {"X-Forwarded-For": "203.0.113.55"}
+        for _ in range(4):
+            st, _, _ = self._req("/api/free/quick-audit?token=BONK", headers=hdr)
+            self.assertEqual(st, 200)
+        st5, _, raw5 = self._req("/api/free/quick-audit?token=BONK", headers=hdr)
+        self.assertEqual(st5, 429)
+        self.assertIn("upgrade_endpoint", json.loads(raw5))
+
+    def test_04_unpaid_dossier_returns_http_402_x402_challenge(self) -> None:
+        status, headers, raw = self._req("/api/pro/dossier?token=BONK&lang=vi")
+        self.assertEqual(status, 402)
+        self.assertEqual(headers.get("x-payment-required"), "x402")
+        payload = json.loads(raw)
+        self.assertEqual(payload["x402Version"], 1)
+        accept = payload["accepts"][0]
+        self.assertEqual(accept["payTo"], TEST_MERCHANT)
+        self.assertEqual(accept["asset"], self.settings.usdc_mint)
+        self.assertEqual(accept["maxAmountRequired"], "20000")  # 0.02 USDC
+
+    def test_05_x402_payment_unlocks_and_blocks_replay(self) -> None:
+        sig = "5x402ValidSolanaSignature11111111111111111111111111111111111111111"
+        self.rpc.register_usdc_tx(sig, 0.02)
+
+        # First call succeeds via X-Payment-Signature
+        st1, _, raw1 = self._req(f"/api/pro/dossier?token={TRAP_MINT}&lang=zh-TW", headers={"X-Payment-Signature": sig})
+        self.assertEqual(st1, 200)
+        dossier = json.loads(raw1)
+        self.assertEqual(dossier["swap_guard"], "BLOCK")
+        self.assertIn("permanent_delegate", dossier["risk_flag_keys"])
+        self.assertEqual(dossier["billing"]["auth_mode"], "x402_usdc")
+
+        # Second call with exact same signature MUST be rejected (Replay Protection!)
+        st2, _, raw2 = self._req(f"/api/pro/dossier?token={TRAP_MINT}", headers={"X-Payment-Signature": sig})
+        self.assertEqual(st2, 402)
+        self.assertIn("Replay rejected", json.loads(raw2)["error"])
+
+    def test_06_x402_base64_header_accepted(self) -> None:
+        sig = "5x402Base64HeaderSig222222222222222222222222222222222222222222222"
+        self.rpc.register_usdc_tx(sig, 0.03)
+        b64_hdr = base64.b64encode(json.dumps({"payload": {"signature": sig}}).encode()).decode()
+        st, _, raw = self._req("/api/pro/rwa-arb?lang=en", headers={"X-PAYMENT": b64_hdr})
+        self.assertEqual(st, 200)
+        data = json.loads(raw)
+        self.assertEqual(data["total_assets"], 9)
+
+    def test_07_purchase_api_key_credits_and_atomic_decrement(self) -> None:
+        sig = "5KeyPurchase10UsdcSig33333333333333333333333333333333333333333333"
+        self.rpc.register_usdc_tx(sig, 10.00)
+
+        st, _, raw = self._req("/api/keys/purchase", method="POST", body={"plan": "credit_pack", "tx_signature": sig})
+        self.assertEqual(st, 201)
+        issued = json.loads(raw)
+        api_key = issued["api_key"]
+        self.assertTrue(api_key.startswith("ag_live_"))
+        self.assertEqual(issued["credits_remaining"], 800)
+
+        # Replay of purchase tx must fail with 409
+        st_rep, _, _ = self._req("/api/keys/purchase", method="POST", body={"plan": "credit_pack", "tx_signature": sig})
+        self.assertEqual(st_rep, 409)
+
+        # Use Bearer key on CLMM optimizer (1 credit) -> 799 left
+        st_clmm, _, raw_clmm = self._req("/api/pro/clmm-range?token=SOL&capital_usd=2000", headers={"Authorization": f"Bearer {api_key}"})
+        self.assertEqual(st_clmm, 200)
+        clmm = json.loads(raw_clmm)
+        self.assertEqual(clmm["billing"]["credits_remaining"], 799)
+        self.assertEqual(len(clmm["frontier"]), 7)
+
+        # Revenue telemetry reflects the $10 USDC purchase
+        _, _, h_raw = self._req("/api/health")
+        rev = json.loads(h_raw)["revenue"]
+        self.assertGreaterEqual(rev["realized_usdc_30d"], 10.0)
+
+    def test_08_polyquant_15s_front_run_shield_and_free_delay(self) -> None:
+        # Free proof: shows closed PROFIT_LOCK win + 3600s old trade, hides 45s & 5s trades
+        st_free, _, raw_free = self._req("/api/free/polyquant-proof?lang=zh-TW")
+        self.assertEqual(st_free, 200)
+        free_data = json.loads(raw_free)
+        self.assertEqual(len(free_data["verified_profit_locks"]), 1)
+        self.assertEqual(len(free_data["delayed_signals"]), 1)
+        self.assertEqual(free_data["locked_fresh_signals_count"], 1)
+        self.assertEqual(free_data["shielded_executing_count"], 1)
+
+        # Paid live feed: shows 45s & 3600s trades, STILL WITHHOLDS 5s trade!
+        sig = "5PolyQuantLiveSig444444444444444444444444444444444444444444444444"
+        self.rpc.register_usdc_tx(sig, 0.05)
+        st_paid, _, raw_paid = self._req("/api/pro/polyquant-live?lang=ko", headers={"X-Payment-Signature": sig})
+        self.assertEqual(st_paid, 200)
+        paid_data = json.loads(raw_paid)
+        labels = [item["label"] for item in paid_data["live_signals"]]
+        self.assertIn("Paid Live Weather Edge [Yes]", labels)
+        self.assertNotIn("Shielded 5s Executing Trade [Red Wings]", labels)
+        self.assertEqual(paid_data["shielded_executing_count"], 1)
+
+    def test_09_mcp_jsonrpc_free_and_paid_tools(self) -> None:
+        # List 6 tools
+        st, _, raw = self._req("/mcp", method="POST", body={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        self.assertEqual(st, 200)
+        tools = json.loads(raw)["result"]["tools"]
+        self.assertEqual(len(tools), 6)
+
+        # Free tool succeeds
+        st_f, _, raw_f = self._req(
+            "/mcp",
+            method="POST",
+            body={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "alphagate_quick_risk_check", "arguments": {"token": "BONK", "lang": "vi"}}},
+        )
+        self.assertEqual(st_f, 200)
+        self.assertFalse(json.loads(raw_f)["result"].get("isError", False))
+
+        # Paid tool without payment returns x402 challenge inside MCP result
+        st_p, _, raw_p = self._req(
+            "/mcp",
+            method="POST",
+            body={"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "alphagate_full_trap_dossier", "arguments": {"token": "BONK"}}},
+        )
+        self.assertEqual(st_p, 200)
+        res_p = json.loads(raw_p)["result"]
+        self.assertTrue(res_p["isError"])
+        self.assertIn("x402Version", res_p["content"][0]["text"])
+
+        # Paid tool with valid payment_signature succeeds
+        sig = "5McpPaidSig555555555555555555555555555555555555555555555555555555"
+        self.rpc.register_usdc_tx(sig, 0.02)
+        st_ok, _, raw_ok = self._req(
+            "/mcp",
+            method="POST",
+            body={"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "alphagate_full_trap_dossier", "arguments": {"token": "BONK", "payment_signature": sig, "lang": "es"}}},
+        )
+        self.assertEqual(st_ok, 200)
+        self.assertFalse(json.loads(raw_ok)["result"].get("isError", False))
+
+    def test_10_seo_pages_sitemap_x402_manifest_and_blinks(self) -> None:
+        st_ko, _, raw_ko = self._req("/report/ko/BONK")
+        self.assertEqual(st_ko, 200)
+        html_ko = raw_ko.decode("utf-8")
+        self.assertIn('<html lang="ko">', html_ko)
+        self.assertIn('hreflang="vi"', html_ko)
+        self.assertIn("솔라나 스캠 검사", html_ko)
+
+        st_vi, _, raw_vi = self._req("/report/vi/NVDAx")
+        self.assertEqual(st_vi, 200)
+        self.assertIn("Kiểm tra lừa đảo", raw_vi.decode("utf-8"))
+
+        st_sm, _, raw_sm = self._req("/sitemap.xml")
+        self.assertEqual(st_sm, 200)
+        self.assertIn("/report/ko/BONK", raw_sm.decode("utf-8"))
+
+        st_x, _, raw_x = self._req("/.well-known/x402.json")
+        self.assertEqual(st_x, 200)
+        self.assertEqual(json.loads(raw_x)["x402Version"], 1)
+
+        st_act, _, raw_act = self._req("/actions.json")
+        self.assertEqual(st_act, 200)
+        self.assertGreaterEqual(len(json.loads(raw_act)["rules"]), 2)
+
+        st_bc, _, raw_bc = self._req("/api/broadcast/preview?token=BONK")
+        self.assertEqual(st_bc, 200)
+        self.assertEqual(len(json.loads(raw_bc)["messages"]), 8)
+
+
+if __name__ == "__main__":
+    unittest.main()

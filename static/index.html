@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>AlphaGate — Solana x402 Pre-Trade Guard, Jupiter Safe Swap & PolyQuant Alpha</title>
+  <meta name="description" content="8-language Solana Token-2022 honeypot audit, Jupiter referral safe swap, 24/7 RWA arbitrage, CLMM optimizer, and PolyQuant whale consensus gateway." />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-wrap">
+      <div class="brand">⚡ AlphaGate</div>
+      <div id="brand-tagline" class="tagline">Solana x402 Pre-Trade Guard, Jupiter Safe Swap &amp; PolyQuant Alpha Gateway</div>
+    </div>
+    <div class="right-controls">
+      <div class="goal-pill" id="goal-pill">
+        <span id="goal-label">Monthly Goal (Ultra + VPS)</span>:
+        <strong id="goal-text">$0.00 / $220.00</strong>
+        <span id="cache-pill" class="chip">Cache 0%</span>
+      </div>
+      <div id="lang-bar" class="lang-bar"></div>
+    </div>
+  </header>
+
+  <div id="wallet-warn" class="warn-banner hidden">
+    ⚠️ Demo wallet mode: set <code>MERCHANT_SOLANA_WALLET</code> and <code>JUPITER_REFERRAL_ACCOUNT</code> in <code>.env</code> before deploying live.
+  </div>
+
+  <main class="container">
+    <section class="hero">
+      <h1 id="hero-title">Verify Before You Swap. Pay Per Call with x402.</h1>
+      <p id="hero-sub">Zero-hallucination Solana Token-2022 honeypot defense, 24/7 RWA stock spreads, CLMM LP survival math, and 15s-shielded Polymarket whale consensus — in 8 languages.</p>
+      <div class="key-bar">
+        <input id="active-api-key" type="password" placeholder="Optional: paste ag_live_... API Key (unlocks Pro tabs)" />
+        <button id="btn-check-key" class="btn secondary">Check Credits</button>
+        <span id="key-status-badge" class="chip">Free Tier</span>
+      </div>
+    </section>
+
+    <nav class="tabs">
+      <button class="tab active" data-tab="guard" id="tab-btn-guard">1. Token Guard &amp; Safe Swap</button>
+      <button class="tab" data-tab="alpha" id="tab-btn-alpha">2. PolyQuant &amp; RWA / CLMM</button>
+      <button class="tab" data-tab="keys" id="tab-btn-keys">3. Buy API Key / x402</button>
+      <button class="tab" data-tab="growth" id="tab-btn-growth">4. 8-Lang SEO &amp; MCP Hub</button>
+    </nav>
+
+    <!-- TAB 1: Token Guard & Safe Swap -->
+    <section class="panel active" id="panel-guard">
+      <div class="card">
+        <div class="row">
+          <input id="token-input" type="text" value="BONK" placeholder="Symbol (BONK, NVDAx, SOL, WIF) or Solana mint..." />
+          <input id="swap-usd-input" type="number" value="250" min="1" step="10" style="max-width:130px" />
+          <button id="btn-scan" class="btn primary">Run Free Risk Preview</button>
+          <button id="btn-unlock-dossier" class="btn accent">Unlock Full Dossier (0.02 USDC)</button>
+        </div>
+        <div class="quick-chips" id="quick-chips"></div>
+      </div>
+
+      <div id="guard-result" class="card hidden"></div>
+      <div id="dossier-result" class="card hidden"></div>
+    </section>
+
+    <!-- TAB 2: PolyQuant & RWA / CLMM -->
+    <section class="panel" id="panel-alpha">
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head">
+            <h3>🐋 PolyQuant Verified Profit-Locks &amp; Live Feed</h3>
+            <button id="btn-polyquant-live" class="btn accent small">Unlock Live (&gt;15s) · 0.05 USDC</button>
+          </div>
+          <div id="polyquant-box">Loading...</div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h3>📈 24/7 Solana RWA Tokenized Stock Parity</h3>
+            <button id="btn-rwa-live" class="btn accent small">Unlock All 9 RWAs · 0.03 USDC</button>
+          </div>
+          <div id="rwa-box">Loading...</div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h3>🎯 CLMM 7-Width Optimal LP Range &amp; 7-Day Survival</h3>
+          <div class="row" style="margin:0">
+            <input id="clmm-token" value="SOL" style="max-width:120px" />
+            <input id="clmm-cap" type="number" value="2000" style="max-width:120px" />
+            <button id="btn-clmm-run" class="btn accent small">Run CLMM Optimizer · 0.03 USDC</button>
+          </div>
+        </div>
+        <div id="clmm-box" class="muted">Enter API Key above or trigger HTTP 402 x402 payment challenge.</div>
+      </div>
+    </section>
+
+    <!-- TAB 3: Buy API Key / x402 -->
+    <section class="panel" id="panel-keys">
+      <div class="grid-2">
+        <div class="card pricing-card">
+          <span class="chip">Prepaid Credits</span>
+          <h3>800 API Credits Pack</h3>
+          <div class="price">$10.00 <small>USDC (Solana)</small></div>
+          <ul>
+            <li>Never expires — ideal for trading bots &amp; AI agents</li>
+            <li>Zero per-call on-chain latency</li>
+            <li>Works on REST API &amp; MCP Server</li>
+          </ul>
+          <button class="btn primary full" id="btn-build-credits">Build 10 USDC Checkout</button>
+        </div>
+        <div class="card pricing-card featured">
+          <span class="chip">Best Value</span>
+          <h3>Pro Monthly + VIP Feed</h3>
+          <div class="price">$19.00 <small>USDC / 30 days</small></div>
+          <ul>
+            <li>5,000 API &amp; MCP credits included</li>
+            <li>Real-time 15s-shielded PolyQuant Whale &amp; Weather signals</li>
+            <li>Full 9-asset RWA parity &amp; CLMM optimizer</li>
+          </ul>
+          <button class="btn primary full" id="btn-build-pro">Build 19 USDC Checkout</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Verify Solana USDC Transfer &amp; Issue API Key</h3>
+        <div id="checkout-info" class="muted" style="margin-bottom:12px">Click a plan above to generate a Phantom / Solana Pay USDC checkout instruction.</div>
+        <div class="row">
+          <select id="purchase-plan" style="max-width:180px">
+            <option value="credit_pack">credit_pack (10 USDC)</option>
+            <option value="pro_monthly">pro_monthly (19 USDC)</option>
+          </select>
+          <input id="purchase-tx-sig" type="text" placeholder="Paste confirmed Solana USDC tx signature..." />
+          <button id="btn-verify-purchase" class="btn primary">Verify &amp; Issue Key</button>
+        </div>
+        <pre id="purchase-output" class="codebox hidden"></pre>
+      </div>
+    </section>
+
+    <!-- TAB 4: 8-Lang SEO & MCP Hub -->
+    <section class="panel" id="panel-growth">
+      <div class="grid-2">
+        <div class="card">
+          <h3>🌍 Programmatic 8-Language SEO Reports</h3>
+          <p class="muted">Zero-AI-quota SSR HTML pages with <code>hreflang</code> + Jupiter referral Swap CTAs:</p>
+          <div id="seo-links" class="quick-chips"></div>
+          <p class="muted" style="margin-top:12px">Discovery manifests:
+            <a href="/sitemap.xml" target="_blank">/sitemap.xml</a> ·
+            <a href="/.well-known/x402.json" target="_blank">/.well-known/x402.json</a> ·
+            <a href="/.well-known/mcp.json" target="_blank">/.well-known/mcp.json</a> ·
+            <a href="/actions.json" target="_blank">/actions.json</a>
+          </p>
+        </div>
+        <div class="card">
+          <h3>🤖 MCP &amp; x402 Agent Integration</h3>
+          <pre id="mcp-snippet" class="codebox"></pre>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h3>📢 8-Language Telegram Supergroup Topic Broadcaster Preview</h3>
+          <button id="btn-load-broadcast" class="btn secondary small">Refresh Preview</button>
+        </div>
+        <div id="broadcast-grid" class="grid-2"></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

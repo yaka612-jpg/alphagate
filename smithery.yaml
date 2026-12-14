@@ -1,0 +1,14 @@
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    properties:
+      alphaGateApiKey:
+        type: string
+        description: Optional AlphaGate Pro or Credit Pack API Key (ag_live_...)
+  commandFunction: |-
+    (config) => ({
+      command: 'python3',
+      args: ['mcp_stdio.py'],
+      env: config.alphaGateApiKey ? { ALPHAGATE_API_KEY: config.alphaGateApiKey } : {}
+    })
