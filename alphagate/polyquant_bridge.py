@@ -216,10 +216,13 @@ class PolyQuantBridge:
 
         sells = state.get("sells") if isinstance(state.get("sells"), list) else []
         verified_wins: list[dict[str, Any]] = []
-        for s in reversed(sells[-15:]):
+        for s in reversed(sells[-40:]):
             if not isinstance(s, dict):
                 continue
             if str(s.get("status", "MATCHED")).upper() != "MATCHED":
+                continue
+            # Only showcase automated PROFIT_LOCK wins; never expose manual TG_REMOTE_SELL or STOP exits
+            if str(s.get("strategy") or "").upper() != "PROFIT_LOCK":
                 continue
             ts_val = _parse_ts(s.get("ts"))
             verified_wins.append(self._sanitize_signal(s, now - ts_val if ts_val else 3600, norm_lang, is_sell=True))
