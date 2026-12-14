@@ -176,7 +176,7 @@ class AlphaGateTestSuite(unittest.TestCase):
                     "label": "Coventry vs Aston Villa O/U 2.5 [Over]",
                     "avg_price": 0.86,
                     "order_id": "0x4a04235980462dd4a85622abbc14e2b9ccb106d62e4fe3f4925161e62bd5f579",
-                    "reason": "Tiered TP +48%",
+                    "reason": "大球達標止盈 (+48%): 買入 $0.590 -> 淨賣價 $0.875 (鎖利 $+0.51) Sharp chubbytoro(1239%ROI)",
                 }
             ],
             "pos_hwm": {"p1": {"peak_bid": 0.72, "peak_gain_pct": 25.0, "armed": True}},
@@ -366,8 +366,11 @@ class AlphaGateTestSuite(unittest.TestCase):
         # Free proof: shows closed PROFIT_LOCK win + 3600s old trade, hides 45s & 5s trades
         st_free, _, raw_free = self._req("/api/free/polyquant-proof?lang=zh-TW")
         self.assertEqual(st_free, 200)
-        free_data = json.loads(raw_free)
+        free_text = raw_free.decode("utf-8")
+        free_data = json.loads(free_text)
         self.assertEqual(len(free_data["verified_profit_locks"]), 1)
+        self.assertEqual(free_data["verified_profit_locks"][0]["roi_pct"], "+48%")
+        self.assertEqual(free_data["verified_profit_locks"][0]["pick"], "Over")
         self.assertEqual(len(free_data["delayed_signals"]), 1)
         self.assertEqual(free_data["locked_fresh_signals_count"], 1)
         self.assertEqual(free_data["shielded_executing_count"], 1)
@@ -377,11 +380,17 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.rpc.register_usdc_tx(sig, 0.05)
         st_paid, _, raw_paid = self._req("/api/pro/polyquant-live?lang=ko", headers={"X-Payment-Signature": sig})
         self.assertEqual(st_paid, 200)
-        paid_data = json.loads(raw_paid)
-        labels = [item["label"] for item in paid_data["live_signals"]]
-        self.assertIn("Paid Live Weather Edge [Yes]", labels)
-        self.assertNotIn("Shielded 5s Executing Trade [Red Wings]", labels)
+        paid_text = raw_paid.decode("utf-8")
+        paid_data = json.loads(paid_text)
+        markets = [item["market"] for item in paid_data["live_signals"]]
+        self.assertIn("Paid Live Weather Edge", markets)
+        self.assertNotIn("Shielded 5s Executing Trade", markets)
         self.assertEqual(paid_data["shielded_executing_count"], 1)
+
+        # Strict zero-leak privacy assertions across BOTH free and paid responses
+        for forbidden in ("0x4a04", "order_id", "order_proof", "chubbytoro", "$+0.51", "鎖利 $+", "live_vps_state", "whale_uids"):
+            self.assertNotIn(forbidden, free_text)
+            self.assertNotIn(forbidden, paid_text)
 
     def test_09_mcp_jsonrpc_free_and_paid_tools(self) -> None:
         # List 6 tools

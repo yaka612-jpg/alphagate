@@ -185,13 +185,38 @@
     `;
   }
 
+  function renderPqCardHtml(item) {
+    const roiPill = item.roi_pct
+      ? `<span class="pq-roi-badge">${esc(item.roi_pct)} ROI</span>`
+      : `<span class="chip">${esc(item.price_flow)}</span>`;
+    const pickHtml = item.pick ? `<span class="pq-pick">🎯 ${esc(item.pick)}</span>` : "";
+    return `
+      <div class="pq-card">
+        <div class="pq-top">
+          <span class="chip allow">${esc(item.strategy_label || item.strategy)}</span>
+          <div style="display:flex;align-items:center;gap:6px">
+            ${roiPill}
+            <span class="muted" style="font-size:0.76rem">${esc(item.time_bucket || "")}</span>
+          </div>
+        </div>
+        <div class="pq-market">${esc(item.market || item.localized_headline)}</div>
+        <div class="pq-meta">
+          ${pickHtml}
+          <span>${esc(item.price_flow)}</span>
+        </div>
+        <div class="muted" style="font-size:0.83rem">${esc(item.thesis || "")}</div>
+      </div>
+    `;
+  }
+
   function renderUnlockedPolyquant(container, data) {
-    const rows = (data.live_signals || [])
-      .map((s) => `<div class="signal-row"><strong>${esc(s.localized_headline)}</strong><div class="muted">${esc(s.reason)} · Age: ${esc(s.age_sec)}s</div></div>`)
-      .join("");
+    const rows = (data.live_signals || []).map(renderPqCardHtml).join("");
     container.classList.remove("hidden");
     container.innerHTML = `
-      <div class="card-head" style="margin-bottom:8px"><strong>🔓 Live Whale &amp; Weather Feed</strong><span class="chip allow">${esc(data.live_signals_count)} Signals</span></div>
+      <div class="card-head" style="margin-bottom:10px">
+        <strong>🔓 Live Whale &amp; Weather Feed</strong>
+        <span class="chip allow">${esc(data.live_signals_count)} Signals</span>
+      </div>
       ${rows || '<div class="muted">No active signals right now.</div>'}
       <details><summary>View Raw JSON</summary><pre class="codebox">${esc(JSON.stringify(data, null, 2))}</pre></details>
     `;
@@ -416,15 +441,7 @@
     const rwa = await rwaRes.json();
 
     const winsHtml = (pq.verified_profit_locks || []).slice(0, 3)
-      .map((w) => `
-        <div class="signal-row">
-          <div style="display:flex;justify-content:space-between;gap:8px;align-items:center">
-            <strong>${esc(w.label)}</strong>
-            <span class="chip allow">✅ Verified</span>
-          </div>
-          <div class="muted" style="margin-top:4px">${esc(w.reason)}</div>
-        </div>
-      `)
+      .map(renderPqCardHtml)
       .join("");
     $("simple-polyquant-box").innerHTML = winsHtml || `<div class="muted">No closed profit-locks yet.</div>`;
 
