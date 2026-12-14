@@ -1,0 +1,167 @@
+"""Zero-dependency configuration loader for AlphaGate."""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = BASE_DIR / "data"
+
+USDC_MINT_MAINNET = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+USDC_MINT_DEVNET = "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU"
+SOL_MINT = "So11111111111111111111111111111111111111112"
+
+# Used ONLY for unsigned demo previews when MERCHANT_SOLANA_WALLET is not yet set
+DEMO_FALLBACK_WALLET = "2AQdpHJ2JpcEgPiATUXjQxA8QmafFegfQwSLWSprPicm"
+
+
+def _load_dotenv(env_path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    if not env_path.exists() or not env_path.is_file():
+        return values
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
+            val = val[1:-1]
+        values[key] = val
+    return values
+
+
+def _env_str(dotenv: dict[str, str], key: str, default: str = "") -> str:
+    val = os.environ.get(key)
+    if val is not None:
+        return val.strip()
+    return dotenv.get(key, default).strip()
+
+
+def _env_int(dotenv: dict[str, str], key: str, default: int) -> int:
+    raw = _env_str(dotenv, key, str(default))
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def _env_float(dotenv: dict[str, str], key: str, default: float) -> float:
+    raw = _env_str(dotenv, key, str(default))
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+@dataclass
+class Settings:
+    host: str = "127.0.0.1"
+    port: int = 8795
+    public_base_url: str = "http://127.0.0.1:8795"
+    database_path: Path = field(default_factory=lambda: DATA_DIR / "alphagate.db")
+
+    solana_cluster: str = "mainnet-beta"
+    solana_rpc_url: str = "https://api.mainnet-beta.solana.com"
+    merchant_solana_wallet: str = ""
+    jupiter_referral_account: str = ""
+    jupiter_fee_bps: int = 50
+
+    x402_price_dossier_usdc: float = 0.02
+    x402_price_alpha_usdc: float = 0.03
+    x402_price_polyquant_usdc: float = 0.05
+    credit_pack_usdc: float = 10.00
+    credit_pack_credits: int = 800
+    pro_monthly_usdc: float = 19.00
+    pro_monthly_credits: int = 5000
+    monthly_target_usdc: float = 220.00
+
+    polyquant_state_path: str = "/home/root/pred_arb_bot/data/poly_quant_state.json"
+    polyquant_protect_delay_sec: int = 15
+    polyquant_free_delay_sec: int = 1800
+
+    cache_ttl_sec: int = 60
+    free_daily_limit_per_ip: int = 30
+    coingecko_api_key: str = ""
+    coingecko_api_tier: str = "public"
+
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+    telegram_topic_map: dict[str, int] = field(default_factory=dict)
+
+    @property
+    def live_wallet_configured(self) -> bool:
+        return bool(self.merchant_solana_wallet and len(self.merchant_solana_wallet) >= 32)
+
+    @property
+    def effective_merchant_wallet(self) -> str:
+        return self.merchant_solana_wallet if self.live_wallet_configured else DEMO_FALLBACK_WALLET
+
+    @property
+    def usdc_mint(self) -> str:
+        if self.solana_cluster.lower() == "devnet":
+            return USDC_MINT_DEVNET
+        return USDC_MINT_MAINNET
+
+    @property
+    def x402_network(self) -> str:
+        if self.solana_cluster.lower() == "devnet":
+            return "solana-devnet"
+        return "solana-mainnet"
+
+
+def load_settings(env_file: Path | None = None) -> Settings:
+    dotenv = _load_dotenv(env_file or (BASE_DIR / ".env"))
+    topic_raw = _env_str(dotenv, "TELEGRAM_TOPIC_MAP_JSON", "{}")
+    try:
+        parsed_topics = json.loads(topic_raw)
+        topic_map = {str(k): int(v) for k, v in parsed_topics.items()} if isinstance(parsed_topics, dict) else {}
+    except Exception:
+        topic_map = {}
+
+    db_override = _env_str(dotenv, "DATABASE_PATH", "")
+    db_path = Path(db_override) if db_override else (DATA_DIR / "alphagate.db")
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+
+    cluster = _env_str(dotenv, "SOLANA_CLUSTER", "mainnet-beta").lower()
+    default_rpc = (
+        "https://api.devnet.solana.com" if cluster == "devnet" else "https://api.mainnet-beta.solana.com"
+    )
+    port = _env_int(dotenv, "PORT", 8795)
+    base_url = _env_str(dotenv, "PUBLIC_BASE_URL", f"http://127.0.0.1:{port}").rstrip("/")
+
+    return Settings(
+        host=_env_str(dotenv, "HOST", "127.0.0.1"),
+        port=port,
+        public_base_url=base_url,
+        database_path=db_path,
+        solana_cluster=cluster,
+        solana_rpc_url=_env_str(dotenv, "SOLANA_RPC_URL", default_rpc),
+        merchant_solana_wallet=_env_str(dotenv, "MERCHANT_SOLANA_WALLET", ""),
+        jupiter_referral_account=_env_str(dotenv, "JUPITER_REFERRAL_ACCOUNT", ""),
+        jupiter_fee_bps=max(0, min(255, _env_int(dotenv, "JUPITER_FEE_BPS", 50))),
+        x402_price_dossier_usdc=_env_float(dotenv, "X402_PRICE_DOSSIER_USDC", 0.02),
+        x402_price_alpha_usdc=_env_float(dotenv, "X402_PRICE_ALPHA_USDC", 0.03),
+        x402_price_polyquant_usdc=_env_float(dotenv, "X402_PRICE_POLYQUANT_USDC", 0.05),
+        credit_pack_usdc=_env_float(dotenv, "CREDIT_PACK_USDC", 10.00),
+        credit_pack_credits=_env_int(dotenv, "CREDIT_PACK_CREDITS", 800),
+        pro_monthly_usdc=_env_float(dotenv, "PRO_MONTHLY_USDC", 19.00),
+        pro_monthly_credits=_env_int(dotenv, "PRO_MONTHLY_CREDITS", 5000),
+        monthly_target_usdc=_env_float(dotenv, "MONTHLY_TARGET_USDC", 220.00),
+        polyquant_state_path=_env_str(
+            dotenv, "POLYQUANT_STATE_PATH", "/home/root/pred_arb_bot/data/poly_quant_state.json"
+        ),
+        polyquant_protect_delay_sec=max(5, _env_int(dotenv, "POLYQUANT_PROTECT_DELAY_SEC", 15)),
+        polyquant_free_delay_sec=max(60, _env_int(dotenv, "POLYQUANT_FREE_DELAY_SEC", 1800)),
+        cache_ttl_sec=max(10, _env_int(dotenv, "CACHE_TTL_SEC", 60)),
+        free_daily_limit_per_ip=max(1, _env_int(dotenv, "FREE_DAILY_LIMIT_PER_IP", 30)),
+        coingecko_api_key=_env_str(dotenv, "COINGECKO_API_KEY", ""),
+        coingecko_api_tier=_env_str(dotenv, "COINGECKO_API_TIER", "public").lower(),
+        telegram_bot_token=_env_str(dotenv, "TELEGRAM_BOT_TOKEN", ""),
+        telegram_chat_id=_env_str(dotenv, "TELEGRAM_CHAT_ID", ""),
+        telegram_topic_map=topic_map,
+    )

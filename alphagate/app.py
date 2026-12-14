@@ -1,0 +1,623 @@
+"""HTTP Router for AlphaGate: 8-Lang Storefront, x402 Paid APIs, Solana Blinks, SEO & MCP."""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+import urllib.parse
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+from typing import Any
+
+from .broadcaster import render_multilang_alert_pack
+from .config import BASE_DIR, Settings
+from .engines import KNOWN_TOKENS, AlphaGateEngines
+from .i18n import SUPPORTED_LANGS, UI_STRINGS, get_ui_strings, resolve_lang
+from .mcp_server import MCP_TOOLS, authorize_paid_access, handle_mcp_jsonrpc
+from .polyquant_bridge import PolyQuantBridge
+from .seo import render_seo_token_report_html, render_sitemap_xml
+from .solana_pay import (
+    SolanaRPCClient,
+    build_unsigned_usdc_checkout_tx,
+    extract_api_key,
+    verify_solana_usdc_transfer,
+)
+from .store import AlphaGateStore
+from .trending_seo import harvest_trending_solana_tokens
+
+STATIC_DIR = BASE_DIR / "static"
+
+
+class AlphaGateApp:
+    def __init__(
+        self,
+        settings: Settings,
+        store: AlphaGateStore | None = None,
+        rpc_client: SolanaRPCClient | None = None,
+        engines: AlphaGateEngines | None = None,
+        polyquant: PolyQuantBridge | None = None,
+    ) -> None:
+        self.settings = settings
+        self.store = store or AlphaGateStore(settings.database_path)
+        self.rpc = rpc_client or SolanaRPCClient(settings.solana_rpc_url)
+        self.engines = engines or AlphaGateEngines(settings, self.store, rpc_client=self.rpc)
+        self.polyquant = polyquant or PolyQuantBridge(settings)
+
+
+def make_handler(app: AlphaGateApp):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+        def _headers_dict(self) -> dict[str, str]:
+            return {k: v for k, v in self.headers.items()}
+
+        def _client_ip(self) -> str:
+            forwarded = self.headers.get("X-Forwarded-For") or self.headers.get("X-Real-IP")
+            if forwarded:
+                return forwarded.split(",")[0].strip()
+            return str(self.client_address[0] if self.client_address else "127.0.0.1")
+
+        def _read_json(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            if length <= 0:
+                return {}
+            raw = self.rfile.read(min(length, 512_000))
+            try:
+                parsed = json.loads(raw.decode("utf-8"))
+                return parsed if isinstance(parsed, dict) else {}
+            except Exception:
+                return {}
+
+        def _send_bytes(
+            self,
+            status: int,
+            data: bytes,
+            content_type: str,
+            extra_headers: dict[str, str] | None = None,
+        ) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Expose-Headers", "X-Payment-Required, X-Action-Version, X-Blockchain-Ids")
+            self.send_header("Cache-Control", "no-store")
+            if extra_headers:
+                for k, v in extra_headers.items():
+                    self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _send_json(
+            self,
+            status: int,
+            payload: dict[str, Any],
+            extra_headers: dict[str, str] | None = None,
+        ) -> None:
+            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self._send_bytes(status, raw, "application/json; charset=utf-8", extra_headers=extra_headers)
+
+        def _send_file(self, path: Path) -> None:
+            if not path.exists() or not path.is_file():
+                self._send_json(404, {"error": "File not found"})
+                return
+            mime, _ = mimetypes.guess_type(str(path))
+            self._send_bytes(200, path.read_bytes(), mime or "application/octet-stream")
+
+        def do_OPTIONS(self) -> None:
+            self.send_response(HTTPStatus.NO_CONTENT)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header(
+                "Access-Control-Allow-Headers",
+                "Content-Type, Authorization, X-API-Key, X-PAYMENT, X-Payment-Signature, X-AlphaGate-Lang, X-Action-Version, X-Blockchain-Ids",
+            )
+            self.send_header("Access-Control-Expose-Headers", "X-Payment-Required, X-Action-Version, X-Blockchain-Ids")
+            self.end_headers()
+
+        def _resolve_req_lang(self, qs: dict[str, list[str]], path_lang: str | None = None) -> str:
+            q_lang = (qs.get("lang") or [None])[0]
+            h_lang = self.headers.get("X-AlphaGate-Lang")
+            acc = self.headers.get("Accept-Language")
+            return resolve_lang(query_lang=q_lang or h_lang, path_lang=path_lang, accept_language=acc)
+
+        def do_GET(self) -> None:
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+            qs = urllib.parse.parse_qs(parsed.query)
+
+            # Storefront root & 8-language paths (/en, /zh-TW, /ko, /vi, ...)
+            stripped = path.strip("/")
+            if path == "/" or stripped in SUPPORTED_LANGS:
+                self._send_file(STATIC_DIR / "index.html")
+                return
+
+            if path.startswith("/static/"):
+                rel = path[len("/static/") :]
+                target = (STATIC_DIR / rel).resolve()
+                if STATIC_DIR.resolve() not in target.parents and target != STATIC_DIR.resolve():
+                    self._send_json(403, {"error": "Forbidden"})
+                    return
+                self._send_file(target)
+                return
+
+            # Programmatic 8-Language SSR SEO Pages: /report/<lang>/<token>
+            if path.startswith("/report/"):
+                parts = [p for p in path.split("/") if p]
+                if len(parts) == 3:
+                    lang = resolve_lang(path_lang=parts[1])
+                    token_q = urllib.parse.unquote(parts[2])
+                    try:
+                        preview = app.engines.quick_risk_preview(token_q, lang=lang)
+                        html_doc = render_seo_token_report_html(preview, lang=lang, base_url=app.settings.public_base_url)
+                        self._send_bytes(200, html_doc.encode("utf-8"), "text/html; charset=utf-8")
+                    except Exception as exc:
+                        self._send_json(400, {"error": str(exc)})
+                    return
+
+            if path == "/sitemap.xml":
+                curated = [v["symbol"] for v in KNOWN_TOKENS.values()]
+                seen = {s.upper() for s in curated}
+                for item in app.store.list_discovered_tokens(limit=250):
+                    sym = str(item.get("symbol") or "").strip()
+                    if sym and sym.upper() not in seen:
+                        curated.append(sym)
+                        seen.add(sym.upper())
+                xml = render_sitemap_xml(app.settings.public_base_url, curated)
+                self._send_bytes(200, xml.encode("utf-8"), "application/xml; charset=utf-8")
+                return
+
+            if path == "/robots.txt":
+                txt = f"User-agent: *\nAllow: /\nSitemap: {app.settings.public_base_url}/sitemap.xml\n"
+                self._send_bytes(200, txt.encode("utf-8"), "text/plain; charset=utf-8")
+                return
+
+            # Standard x402 Bazaar & MCP Discovery Manifests
+            if path in ("/.well-known/x402.json", "/.well-known/x402", "/discovery/resources"):
+                s = app.settings
+                self._send_json(
+                    200,
+                    {
+                        "x402Version": 1,
+                        "service": "AlphaGate",
+                        "description": "8-Language Solana Token-2022 Risk Guard, 24/7 RWA Parity, CLMM Optimizer & PolyQuant Whale Signals",
+                        "network": s.x402_network,
+                        "asset": s.usdc_mint,
+                        "payTo": s.effective_merchant_wallet,
+                        "languages": list(SUPPORTED_LANGS),
+                        "endpoints": [
+                            {"path": "/api/pro/dossier", "method": "GET", "priceUsdc": s.x402_price_dossier_usdc, "description": "Full Token-2022, whale & Kyle's Lambda exit audit"},
+                            {"path": "/api/pro/rwa-arb", "method": "GET", "priceUsdc": s.x402_price_alpha_usdc, "description": "Live 9-asset Solana tokenized stock parity arbitrage table"},
+                            {"path": "/api/pro/clmm-range", "method": "GET", "priceUsdc": s.x402_price_alpha_usdc, "description": "7-width CLMM optimal LP range & 7d survival frontier"},
+                            {"path": "/api/pro/polyquant-live", "method": "GET", "priceUsdc": s.x402_price_polyquant_usdc, "description": "15s-shielded live Polymarket 29-whale consensus & METAR weather feed"},
+                        ],
+                        "mcpEndpoint": f"{s.public_base_url}/mcp",
+                    },
+                )
+                return
+
+            if path == "/.well-known/mcp.json":
+                self._send_json(
+                    200,
+                    {
+                        "name": "alphagate-mcp",
+                        "version": "1.0.0",
+                        "transport": "http-jsonrpc",
+                        "endpoint": f"{app.settings.public_base_url}/mcp",
+                        "payment": {"protocol": "x402", "network": app.settings.x402_network, "asset": app.settings.usdc_mint},
+                        "languages": list(SUPPORTED_LANGS),
+                        "tools": MCP_TOOLS,
+                    },
+                )
+                return
+
+            # Solana Actions (Blinks) Discovery & Metadata
+            if path == "/actions.json":
+                self._send_json(
+                    200,
+                    {
+                        "rules": [
+                            {"pathPattern": "/api/actions/swap*", "apiPath": "/api/actions/swap*"},
+                            {"pathPattern": "/api/actions/subscribe*", "apiPath": "/api/actions/subscribe*"},
+                        ]
+                    },
+                )
+                return
+
+            if path == "/api/actions/swap":
+                lang = self._resolve_req_lang(qs)
+                mint = (qs.get("mint") or [KNOWN_TOKENS["SOL"]["mint"]])[0].strip()
+                amount_usd = float((qs.get("amount_usd") or ["100"])[0])
+                ui = UI_STRINGS[lang]
+                try:
+                    preview = app.engines.quick_risk_preview(mint, lang=lang)
+                    self._send_json(
+                        200,
+                        {
+                            "type": "action",
+                            "icon": "https://jup.ag/favicon.ico",
+                            "title": f"AlphaGate {ui['cta_swap_safe']}: {preview['symbol']} ({preview['safety_score']}/100)",
+                            "description": preview["localized_summary"],
+                            "label": f"{ui['cta_swap_safe']} (${amount_usd:.0f} USDC)",
+                            "disabled": preview["swap_guard"] == "BLOCK",
+                        },
+                        extra_headers={"X-Action-Version": "2.1.3", "X-Blockchain-Ids": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"},
+                    )
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+
+            if path == "/api/actions/subscribe":
+                lang = self._resolve_req_lang(qs)
+                plan = (qs.get("plan") or ["pro_monthly"])[0].strip()
+                ui = UI_STRINGS[lang]
+                is_pro = plan == "pro_monthly"
+                usdc = app.settings.pro_monthly_usdc if is_pro else app.settings.credit_pack_usdc
+                label = ui["cta_buy_pro"] if is_pro else ui["cta_buy_credits"]
+                self._send_json(
+                    200,
+                    {
+                        "type": "action",
+                        "icon": "https://www.coingecko.com/favicon.ico",
+                        "title": f"AlphaGate — {label}",
+                        "description": f"Instant Solana USDC checkout ({usdc:.2f} USDC) for AlphaGate API Key & VIP signals.",
+                        "label": label,
+                    },
+                    extra_headers={"X-Action-Version": "2.1.3", "X-Blockchain-Ids": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"},
+                )
+                return
+
+            # Health & i18n
+            if path == "/api/health":
+                s = app.settings
+                self._send_json(
+                    200,
+                    {
+                        "status": "ok",
+                        "service": "AlphaGate",
+                        "version": "1.0.0",
+                        "cluster": s.solana_cluster,
+                        "live_wallet_configured": s.live_wallet_configured,
+                        "merchant_wallet": s.effective_merchant_wallet,
+                        "jupiter_fee_bps": s.jupiter_fee_bps,
+                        "supported_langs": list(SUPPORTED_LANGS),
+                        "pricing": {
+                            "x402_dossier_usdc": s.x402_price_dossier_usdc,
+                            "x402_alpha_usdc": s.x402_price_alpha_usdc,
+                            "x402_polyquant_usdc": s.x402_price_polyquant_usdc,
+                            "credit_pack_usdc": s.credit_pack_usdc,
+                            "credit_pack_credits": s.credit_pack_credits,
+                            "pro_monthly_usdc": s.pro_monthly_usdc,
+                            "pro_monthly_credits": s.pro_monthly_credits,
+                        },
+                        "revenue": app.store.get_revenue_summary(s.monthly_target_usdc),
+                        "curated_tokens": [v["symbol"] for v in KNOWN_TOKENS.values()],
+                    },
+                )
+                return
+
+            if path == "/api/i18n":
+                lang = self._resolve_req_lang(qs)
+                self._send_json(200, get_ui_strings(lang))
+                return
+
+            # FREE Lead Funnel Endpoints
+            if path == "/api/free/quick-audit":
+                allowed, remaining = app.store.check_free_quota(self._client_ip(), app.settings.free_daily_limit_per_ip)
+                lang = self._resolve_req_lang(qs)
+                if not allowed:
+                    self._send_json(
+                        429,
+                        {
+                            "error": "Daily free preview limit reached. Upgrade via x402 (0.02 USDC/call) or buy 800 Credits (10 USDC).",
+                            "upgrade_endpoint": "/api/keys/purchase",
+                        },
+                    )
+                    return
+                token_q = (qs.get("token") or ["BONK"])[0]
+                try:
+                    res = app.engines.quick_risk_preview(token_q, lang=lang)
+                    res["free_quota_remaining_today"] = remaining
+                    self._send_json(200, res)
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+
+            if path == "/api/free/rwa-preview":
+                lang = self._resolve_req_lang(qs)
+                self._send_json(200, app.engines.scan_rwa_arbitrage(lang=lang, paid=False))
+                return
+
+            if path == "/api/free/polyquant-proof":
+                lang = self._resolve_req_lang(qs)
+                self._send_json(200, app.polyquant.get_public_track_record(lang=lang))
+                return
+
+            if path == "/api/broadcast/preview":
+                token_q = (qs.get("token") or ["BONK"])[0]
+                try:
+                    preview = app.engines.quick_risk_preview(token_q, lang="en")
+                    pack = render_multilang_alert_pack(preview, app.settings.public_base_url)
+                    self._send_json(200, {"token": preview["symbol"], "languages": list(SUPPORTED_LANGS), "messages": pack})
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+
+            if path == "/api/seo/trending":
+                lang = self._resolve_req_lang(qs)
+                disc = app.store.list_discovered_tokens(limit=50)
+                curated_cnt = len(KNOWN_TOKENS)
+                total_tokens = curated_cnt + len(app.store.list_discovered_tokens(limit=350))
+                enriched = []
+                for it in disc[:20]:
+                    sym = it["symbol"]
+                    enriched.append(
+                        {
+                            **it,
+                            "seo_url": f"{app.settings.public_base_url}/report/{lang}/{sym}",
+                            "blink_url": f"{app.settings.public_base_url}/api/actions/swap?mint={it['mint']}&amount_usd=100&lang={lang}",
+                        }
+                    )
+                self._send_json(
+                    200,
+                    {
+                        "lang": lang,
+                        "curated_tokens": curated_cnt,
+                        "discovered_tokens_count": len(disc),
+                        "total_indexed_seo_pages": len(SUPPORTED_LANGS) * (1 + total_tokens) + 1,
+                        "tokens": enriched,
+                    },
+                )
+                return
+
+            if path == "/api/keys/status":
+                raw_key = extract_api_key(self._headers_dict(), {"api_key": (qs.get("api_key") or [""])[0]})
+                info = app.store.inspect_api_key(raw_key or "")
+                if not info:
+                    self._send_json(404, {"error": "API key not found."})
+                    return
+                self._send_json(200, info)
+                return
+
+            # PAID x402 / Bearer API Key Endpoints
+            if path == "/api/pro/dossier":
+                lang = self._resolve_req_lang(qs)
+                token_q = (qs.get("token") or ["BONK"])[0]
+                size_usd = float((qs.get("size_usd") or ["5000"])[0])
+                ok, info = authorize_paid_access(
+                    app.settings, app.store, app.rpc, self._headers_dict(), {},
+                    price_usdc=app.settings.x402_price_dossier_usdc,
+                    credit_cost=1,
+                    endpoint="/api/pro/dossier",
+                    description="Full Solana Token-2022, whale & Kyle's Lambda risk dossier",
+                    lang=lang,
+                )
+                if not ok:
+                    self._send_json(402, info, extra_headers={"X-Payment-Required": "x402"})
+                    return
+                try:
+                    res = app.engines.full_trap_dossier(token_q, trade_size_usd=size_usd, lang=lang)
+                    res["billing"] = info
+                    self._send_json(200, res)
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+
+            if path == "/api/pro/rwa-arb":
+                lang = self._resolve_req_lang(qs)
+                ok, info = authorize_paid_access(
+                    app.settings, app.store, app.rpc, self._headers_dict(), {},
+                    price_usdc=app.settings.x402_price_alpha_usdc,
+                    credit_cost=1,
+                    endpoint="/api/pro/rwa-arb",
+                    description="Live 9-asset Solana RWA & tokenized stock arbitrage scanner",
+                    lang=lang,
+                )
+                if not ok:
+                    self._send_json(402, info, extra_headers={"X-Payment-Required": "x402"})
+                    return
+                res = app.engines.scan_rwa_arbitrage(lang=lang, paid=True)
+                res["billing"] = info
+                self._send_json(200, res)
+                return
+
+            if path == "/api/pro/clmm-range":
+                lang = self._resolve_req_lang(qs)
+                token_q = (qs.get("token") or ["SOL"])[0]
+                cap = float((qs.get("capital_usd") or ["2000"])[0])
+                ok, info = authorize_paid_access(
+                    app.settings, app.store, app.rpc, self._headers_dict(), {},
+                    price_usdc=app.settings.x402_price_alpha_usdc,
+                    credit_cost=1,
+                    endpoint="/api/pro/clmm-range",
+                    description="7-width CLMM optimal LP range & 7-day survival frontier",
+                    lang=lang,
+                )
+                if not ok:
+                    self._send_json(402, info, extra_headers={"X-Payment-Required": "x402"})
+                    return
+                try:
+                    res = app.engines.optimize_clmm_range(token_q, capital_usd=cap, lang=lang)
+                    res["billing"] = info
+                    self._send_json(200, res)
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+
+            if path == "/api/pro/polyquant-live":
+                lang = self._resolve_req_lang(qs)
+                ok, info = authorize_paid_access(
+                    app.settings, app.store, app.rpc, self._headers_dict(), {},
+                    price_usdc=app.settings.x402_price_polyquant_usdc,
+                    credit_cost=2,
+                    endpoint="/api/pro/polyquant-live",
+                    description="Real-time 15s-shielded PolyQuant 29-whale & METAR weather feed",
+                    lang=lang,
+                )
+                if not ok:
+                    self._send_json(402, info, extra_headers={"X-Payment-Required": "x402"})
+                    return
+                res = app.polyquant.get_live_alpha_feed(lang=lang)
+                res["billing"] = info
+                self._send_json(200, res)
+                return
+
+            self._send_json(404, {"error": f"Unknown route: {path}"})
+
+        def do_POST(self) -> None:
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+            qs = urllib.parse.parse_qs(parsed.query)
+            body = self._read_json()
+            lang = self._resolve_req_lang(qs)
+            if body.get("lang"):
+                lang = resolve_lang(query_lang=str(body.get("lang")))
+
+            if path == "/mcp":
+                resp = handle_mcp_jsonrpc(
+                    app.settings, app.store, app.engines, app.polyquant, app.rpc, body, headers=self._headers_dict()
+                )
+                self._send_json(200, resp)
+                return
+
+            if path == "/api/swap/build":
+                out_token = str(body.get("output_token") or body.get("token") or "SOL")
+                amount_usd = float(body.get("amount_usd") or 100.0)
+                user_pk = body.get("user_public_key") or body.get("account")
+                try:
+                    preview = app.engines.quick_risk_preview(out_token, lang=lang)
+                    if preview["swap_guard"] == "BLOCK":
+                        self._send_json(403, {"blocked": True, "error": "Token blocked by AlphaGate Pre-Trade Guard.", "preview": preview})
+                        return
+                    swap = app.engines.build_swap_quote(out_token, amount_usd=amount_usd, user_public_key=user_pk, lang=lang)
+                    self._send_json(200, {"guard": preview["swap_guard"], "safety_score": preview["safety_score"], "swap": swap})
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+
+            if path == "/api/actions/swap":
+                mint = (qs.get("mint") or [body.get("mint") or KNOWN_TOKENS["SOL"]["mint"]])[0]
+                amount_usd = float((qs.get("amount_usd") or [body.get("amount_usd") or "100"])[0])
+                account = str(body.get("account") or "")
+                try:
+                    preview = app.engines.quick_risk_preview(mint, lang=lang)
+                    if preview["swap_guard"] == "BLOCK":
+                        self._send_json(403, {"message": "Blocked by AlphaGate Pre-Trade Guard."})
+                        return
+                    swap = app.engines.build_swap_quote(mint, amount_usd=amount_usd, user_public_key=account, lang=lang)
+                    self._send_json(
+                        200,
+                        {
+                            "transaction": swap.get("swap_transaction_b64") or "",
+                            "message": f"AlphaGate Safe Swap: {amount_usd:.0f} USDC -> {swap['output_symbol']} ({swap['platform_fee_bps']} bps referral guard).",
+                            "jupiter_web_url": swap["jupiter_web_url"],
+                        },
+                        extra_headers={"X-Action-Version": "2.1.3", "X-Blockchain-Ids": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"},
+                    )
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+
+            if path == "/api/seo/harvest":
+                if app.store.cache_get("seo_harvest_cooldown"):
+                    self._send_json(
+                        200,
+                        {
+                            "status": "cached_cooldown",
+                            "total_discovered_tokens": len(app.store.list_discovered_tokens(limit=350)),
+                        },
+                    )
+                    return
+                res = harvest_trending_solana_tokens(app.settings, app.store)
+                app.store.cache_set("seo_harvest_cooldown", True, ttl_sec=120.0)
+                self._send_json(200, {"status": "ok", **res})
+                return
+
+            if path in ("/api/pay/build-tx", "/api/actions/subscribe"):
+                plan = str(body.get("plan") or (qs.get("plan") or ["pro_monthly"])[0]).strip()
+                payer = str(body.get("payer") or body.get("account") or "").strip()
+                plan_prices = {
+                    "x402_dossier": app.settings.x402_price_dossier_usdc,
+                    "x402_alpha": app.settings.x402_price_alpha_usdc,
+                    "x402_polyquant": app.settings.x402_price_polyquant_usdc,
+                    "credit_pack": app.settings.credit_pack_usdc,
+                    "pro_monthly": app.settings.pro_monthly_usdc,
+                }
+                amount_usdc = float(plan_prices.get(plan, app.settings.credit_pack_usdc))
+                memo = f"AlphaGate:{plan}"
+                tx_pack = build_unsigned_usdc_checkout_tx(
+                    rpc_client=app.rpc,
+                    payer_pubkey=payer,
+                    recipient_pubkey=app.settings.effective_merchant_wallet,
+                    usdc_mint=app.settings.usdc_mint,
+                    amount_usdc=amount_usdc,
+                    memo=memo,
+                )
+                tx_pack.update(
+                    {
+                        "plan": plan,
+                        "amount_usdc": amount_usdc,
+                        "recipient": app.settings.effective_merchant_wallet,
+                        "usdc_mint": app.settings.usdc_mint,
+                        "message": f"Pay {amount_usdc:.2f} USDC for AlphaGate {plan}",
+                    }
+                )
+                self._send_json(200, tx_pack)
+                return
+
+            if path == "/api/keys/purchase":
+                plan = str(body.get("plan") or "credit_pack").strip()
+                tx_sig = str(body.get("tx_signature") or body.get("signature") or "").strip()
+                if plan not in ("credit_pack", "pro_monthly"):
+                    self._send_json(400, {"error": "plan must be 'credit_pack' or 'pro_monthly'."})
+                    return
+                if not tx_sig:
+                    self._send_json(400, {"error": "tx_signature is required."})
+                    return
+                if app.store.is_signature_used(tx_sig):
+                    self._send_json(409, {"error": "Replay rejected: transaction signature already used."})
+                    return
+
+                min_usdc = app.settings.pro_monthly_usdc if plan == "pro_monthly" else app.settings.credit_pack_usdc
+                credits = app.settings.pro_monthly_credits if plan == "pro_monthly" else app.settings.credit_pack_credits
+                duration_days = 30 if plan == "pro_monthly" else None
+
+                ver = verify_solana_usdc_transfer(
+                    rpc_client=app.rpc,
+                    signature=tx_sig,
+                    expected_recipient=app.settings.effective_merchant_wallet,
+                    expected_usdc_mint=app.settings.usdc_mint,
+                    min_usdc=min_usdc,
+                )
+                if not ver.get("verified"):
+                    self._send_json(402, {"verified": False, "error": ver.get("reason", "Payment verification failed.")})
+                    return
+
+                claimed = app.store.claim_payment_signature(
+                    signature=tx_sig,
+                    kind=plan,
+                    payer=str(ver.get("payer") or "unknown"),
+                    amount_usdc=float(ver.get("amount_usdc") or min_usdc),
+                    endpoint="/api/keys/purchase",
+                    lang=lang,
+                )
+                if not claimed:
+                    self._send_json(409, {"error": "Replay rejected: transaction signature already used."})
+                    return
+
+                issued = app.store.issue_api_key(
+                    plan=plan,
+                    wallet=str(ver.get("payer") or ""),
+                    credits=credits,
+                    duration_days=duration_days,
+                    tx_signature=tx_sig,
+                    telegram_chat_id=str(body.get("telegram_chat_id") or ""),
+                    webhook_url=str(body.get("webhook_url") or ""),
+                )
+                self._send_json(201, {"verified": True, **issued})
+                return
+
+            self._send_json(404, {"error": f"Unknown POST route: {path}"})
+
+    return Handler

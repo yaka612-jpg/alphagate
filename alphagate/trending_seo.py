@@ -1,0 +1,139 @@
+"""Hourly Auto-SEO Trending Solana Token Harvester (0 AI Quota, No Telegram Posting)."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import ssl
+import threading
+import time
+import urllib.request
+from typing import Any
+
+from .config import Settings
+from .solana_pay import is_valid_solana_address
+from .store import AlphaGateStore
+
+SAFE_SYMBOL_RE = re.compile(r"^[A-Za-z0-9._-]{2,18}$")
+SKIP_MINTS = {
+    "So11111111111111111111111111111111111111112",
+    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+}
+
+
+def _ssl_context() -> ssl.SSLContext:
+    for candidate in ("/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt"):
+        if os.path.exists(candidate):
+            return ssl.create_default_context(cafile=candidate)
+    return ssl.create_default_context()
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    try:
+        if val is None or val == "":
+            return default
+        return float(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _default_fetch_json(url: str) -> dict[str, Any]:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/json;version=20230302",
+            "User-Agent": "AlphaGate-SEO-Harvester/1.0",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=12, context=_ssl_context()) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def harvest_trending_solana_tokens(
+    settings: Settings,
+    store: AlphaGateStore,
+    fetcher: Any = None,
+) -> dict[str, Any]:
+    """Fetch trending & new Solana pools from GeckoTerminal and store high-intent SEO tokens."""
+    fetch_fn = fetcher or _default_fetch_json
+    endpoints = (
+        "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?include=base_token",
+        "https://api.geckoterminal.com/api/v2/networks/solana/new_pools?include=base_token",
+    )
+
+    discovered: dict[str, dict[str, Any]] = {}
+    errors: list[str] = []
+
+    for url in endpoints:
+        try:
+            raw = fetch_fn(url)
+        except Exception as exc:
+            errors.append(str(exc))
+            continue
+
+        token_meta: dict[str, dict[str, Any]] = {}
+        for inc in raw.get("included") or []:
+            if inc.get("type") == "token":
+                token_meta[str(inc.get("id") or "")] = inc.get("attributes") or {}
+
+        for pool in raw.get("data") or []:
+            attrs = pool.get("attributes") or {}
+            tvl = _safe_float(attrs.get("reserve_in_usd"))
+            if tvl < 3000.0:
+                continue
+            rel = ((pool.get("relationships") or {}).get("base_token") or {}).get("data") or {}
+            tid = str(rel.get("id") or "")
+            mint = tid.split("_", 1)[1] if tid.startswith("solana_") else tid
+            if not is_valid_solana_address(mint) or mint in SKIP_MINTS:
+                continue
+
+            t_attr = token_meta.get(tid) or {}
+            raw_sym = str(t_attr.get("symbol") or "").strip()
+            if not raw_sym:
+                pool_name = str(attrs.get("name") or "")
+                raw_sym = pool_name.split("/")[0].strip() if "/" in pool_name else mint[:6]
+            clean_sym = re.sub(r"[^A-Za-z0-9._-]", "", raw_sym)[:18]
+            if not SAFE_SYMBOL_RE.match(clean_sym):
+                clean_sym = mint[:8]
+
+            vol24 = _safe_float((attrs.get("volume_usd") or {}).get("h24"))
+            price = _safe_float(attrs.get("base_token_price_usd"), _safe_float(t_attr.get("price_usd")))
+            name = str(t_attr.get("name") or clean_sym).strip()
+
+            prev = discovered.get(mint)
+            if prev is None or tvl > prev["tvl_usd"]:
+                discovered[mint] = {
+                    "mint": mint,
+                    "symbol": clean_sym,
+                    "name": name,
+                    "price_usd": price,
+                    "tvl_usd": round(tvl, 2),
+                    "volume_24h_usd": round(vol24, 2),
+                }
+
+    upserted = store.upsert_discovered_tokens(list(discovered.values()))
+    total_stored = len(store.list_discovered_tokens(limit=350))
+    return {
+        "harvested": upserted,
+        "total_discovered_tokens": total_stored,
+        "errors": errors,
+    }
+
+
+def start_hourly_seo_harvester(settings: Settings, store: AlphaGateStore) -> threading.Thread:
+    """Start lightweight background daemon harvesting trending Solana tokens once per hour."""
+
+    def _loop() -> None:
+        time.sleep(3.0)
+        while True:
+            try:
+                harvest_trending_solana_tokens(settings, store)
+            except Exception:
+                pass
+            time.sleep(3600.0)
+
+    t = threading.Thread(target=_loop, name="alphagate-seo-harvester", daemon=True)
+    t.start()
+    return t

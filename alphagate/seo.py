@@ -1,0 +1,141 @@
+"""Programmatic 8-Language SSR SEO Pages (/report/<lang>/<token>) & Sitemap Generator."""
+
+from __future__ import annotations
+
+import html
+import json
+from typing import Any
+
+from .i18n import LANG_META, SUPPORTED_LANGS, UI_STRINGS, resolve_lang
+
+
+def render_seo_token_report_html(
+    preview: dict[str, Any],
+    lang: str,
+    base_url: str,
+) -> str:
+    """Render a fast, zero-JS-required, Google-indexable localized token safety & swap page."""
+    norm = resolve_lang(query_lang=lang)
+    ui = UI_STRINGS[norm]
+    base = base_url.rstrip("/")
+    symbol = str(preview.get("symbol") or "TOKEN")
+    mint = str(preview.get("mint") or "")
+    score = int(preview.get("safety_score") or 0)
+    guard = str(preview.get("swap_guard") or "WARN")
+    tvl = float(preview.get("tvl_usd") or 0.0)
+    price = float(preview.get("price_usd") or 0.0)
+    verdict = ui["verdict"].get(guard, guard)
+
+    title = html.escape(ui["seo_title_tpl"].format(symbol=symbol))
+    desc = html.escape(ui["seo_desc_tpl"].format(symbol=symbol, score=score, guard=verdict))
+    summary = html.escape(str(preview.get("localized_summary") or ""))
+
+    hreflang_tags = "\n".join(
+        f'  <link rel="alternate" hreflang="{code}" href="{base}/report/{code}/{html.escape(symbol)}" />'
+        for code in SUPPORTED_LANGS
+    )
+    lang_pills = "".join(
+        f'<a class="pill{" active" if code == norm else ""}" href="/report/{code}/{html.escape(symbol)}">'
+        f'{LANG_META[code]["flag"]} {LANG_META[code]["label"]}</a>'
+        for code in SUPPORTED_LANGS
+    )
+
+    guard_color = "#10b981" if guard == "ALLOW" else ("#f59e0b" if guard == "WARN" else "#ef4444")
+    swap_info = preview.get("monetized_swap") or {}
+    if swap_info.get("enabled"):
+        swap_cta_html = (
+            f'<a class="btn primary" href="{html.escape(str(swap_info.get("jupiter_web_url", "https://jup.ag")))}" '
+            f'target="_blank" rel="noopener">{html.escape(ui["cta_swap_safe"])} ({swap_info.get("platform_fee_bps", 50)} bps Guard)</a>'
+        )
+    else:
+        swap_cta_html = f'<div class="block-banner">{html.escape(ui["block_no_swap"])}</div>'
+
+    json_ld = json.dumps(
+        {
+            "@context": "https://schema.org",
+            "@type": "Dataset",
+            "name": ui["seo_title_tpl"].format(symbol=symbol),
+            "description": ui["seo_desc_tpl"].format(symbol=symbol, score=score, guard=verdict),
+            "url": f"{base}/report/{norm}/{symbol}",
+            "inLanguage": norm,
+            "creator": {"@type": "Organization", "name": "AlphaGate"},
+        },
+        ensure_ascii=False,
+    )
+
+    return f"""<!doctype html>
+<html lang="{norm}">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>{title}</title>
+  <meta name="description" content="{desc}" />
+  <link rel="canonical" href="{base}/report/{norm}/{html.escape(symbol)}" />
+{hreflang_tags}
+  <link rel="alternate" hreflang="x-default" href="{base}/report/en/{html.escape(symbol)}" />
+  <script type="application/ld+json">{json_ld}</script>
+  <style>
+    body{{margin:0;background:#090d16;color:#e5eefc;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;line-height:1.55}}
+    .wrap{{max-width:860px;margin:0 auto;padding:24px 18px 60px}}
+    .topbar{{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:24px}}
+    .brand{{color:#38bdf8;font-weight:800;font-size:1.15rem;text-decoration:none}}
+    .langs{{display:flex;flex-wrap:wrap;gap:6px}}
+    .pill{{padding:4px 9px;border-radius:999px;background:#131c2e;color:#cbd5e1;text-decoration:none;font-size:.82rem;border:1px solid #24324d}}
+    .pill.active{{background:#1d4ed8;color:#fff;border-color:#3b82f6}}
+    .card{{background:#101827;border:1px solid #1e2d47;border-radius:16px;padding:24px;margin-bottom:18px}}
+    .badge{{display:inline-block;padding:5px 12px;border-radius:999px;font-weight:700;font-size:.85rem;background:{guard_color}22;color:{guard_color};border:1px solid {guard_color}}}
+    .grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:18px 0}}
+    .stat{{background:#0b1120;border:1px solid #1e293b;border-radius:12px;padding:14px}}
+    .stat small{{color:#94a3b8;display:block;font-size:.78rem}}
+    .stat strong{{font-size:1.25rem;color:#f8fafc}}
+    .actions{{display:flex;flex-wrap:wrap;gap:12px;margin-top:20px}}
+    .btn{{display:inline-block;padding:12px 18px;border-radius:10px;text-decoration:none;font-weight:700;font-size:.95rem}}
+    .btn.primary{{background:#10b981;color:#052e16}}
+    .btn.secondary{{background:#1e293b;color:#38bdf8;border:1px solid #334155}}
+    .block-banner{{padding:12px 16px;border-radius:10px;background:#7f1d1d55;border:1px solid #ef4444;color:#fecaca;font-weight:600}}
+    code{{background:#0b1120;padding:3px 7px;border-radius:6px;color:#93c5fd;font-size:.85rem;word-break:break-all}}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <a class="brand" href="/{norm}">⚡ AlphaGate</a>
+      <div class="langs">{lang_pills}</div>
+    </div>
+    <div class="card">
+      <span class="badge">{html.escape(verdict)} · {score}/100</span>
+      <h1 style="margin:12px 0 6px">{html.escape(symbol)} ({html.escape(str(preview.get("name") or symbol))})</h1>
+      <p style="margin:0 0 14px;color:#94a3b8">Mint: <code>{html.escape(mint)}</code></p>
+      <p>{summary}</p>
+      <div class="grid">
+        <div class="stat"><small>Safety Score</small><strong>{score} / 100</strong></div>
+        <div class="stat"><small>Price (USD)</small><strong>${price:.6g}</strong></div>
+        <div class="stat"><small>Top Pool TVL</small><strong>${tvl:,.0f}</strong></div>
+        <div class="stat"><small>x402 Deep Audit</small><strong>{preview.get("unlock_x402_price_usdc", 0.02)} USDC</strong></div>
+      </div>
+      <div class="actions">
+        {swap_cta_html}
+        <a class="btn secondary" href="/{norm}?token={html.escape(symbol)}">{html.escape(ui["cta_unlock_x402"])}</a>
+      </div>
+    </div>
+  </div>
+</body>
+</html>"""
+
+
+def render_sitemap_xml(base_url: str, token_symbols: list[str]) -> str:
+    """Generate XML sitemap covering all 8 language homepages and 8 x N localized token reports."""
+    base = base_url.rstrip("/")
+    urls: list[str] = [f"  <url><loc>{base}/</loc><priority>1.0</priority></url>"]
+    for lang in SUPPORTED_LANGS:
+        urls.append(f"  <url><loc>{base}/{lang}</loc><priority>0.9</priority></url>")
+    for lang in SUPPORTED_LANGS:
+        for sym in token_symbols:
+            urls.append(f"  <url><loc>{base}/report/{lang}/{html.escape(sym)}</loc><priority>0.8</priority></url>")
+    body = "\n".join(urls)
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        f"{body}\n"
+        "</urlset>\n"
+    )
