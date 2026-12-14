@@ -15,6 +15,7 @@ from .config import BASE_DIR, Settings
 from .engines import KNOWN_TOKENS, AlphaGateEngines
 from .i18n import SUPPORTED_LANGS, UI_STRINGS, get_ui_strings, resolve_lang
 from .mcp_server import MCP_TOOLS, authorize_paid_access, handle_mcp_jsonrpc
+from .notifier import OwnerTelegramNotifier
 from .polyquant_bridge import PolyQuantBridge
 from .seo import render_seo_token_report_html, render_sitemap_xml
 from .solana_pay import (
@@ -37,12 +38,14 @@ class AlphaGateApp:
         rpc_client: SolanaRPCClient | None = None,
         engines: AlphaGateEngines | None = None,
         polyquant: PolyQuantBridge | None = None,
+        notifier: OwnerTelegramNotifier | None = None,
     ) -> None:
         self.settings = settings
         self.store = store or AlphaGateStore(settings.database_path)
         self.rpc = rpc_client or SolanaRPCClient(settings.solana_rpc_url)
         self.engines = engines or AlphaGateEngines(settings, self.store, rpc_client=self.rpc)
         self.polyquant = polyquant or PolyQuantBridge(settings)
+        self.notifier = notifier or OwnerTelegramNotifier(settings)
 
 
 def make_handler(app: AlphaGateApp):
@@ -150,6 +153,15 @@ def make_handler(app: AlphaGateApp):
                     token_q = urllib.parse.unquote(parts[2])
                     try:
                         preview = app.engines.quick_risk_preview(token_q, lang=lang)
+                        app.notifier.notify_visitor_scan(
+                            preview["symbol"],
+                            preview["swap_guard"],
+                            int(preview["safety_score"]),
+                            lang,
+                            self._client_ip(),
+                            self.headers.get("User-Agent", ""),
+                            via="SEO 報告頁",
+                        )
                         html_doc = render_seo_token_report_html(preview, lang=lang, base_url=app.settings.public_base_url)
                         self._send_bytes(200, html_doc.encode("utf-8"), "text/html; charset=utf-8")
                     except Exception as exc:
@@ -316,6 +328,15 @@ def make_handler(app: AlphaGateApp):
                 try:
                     res = app.engines.quick_risk_preview(token_q, lang=lang)
                     res["free_quota_remaining_today"] = remaining
+                    app.notifier.notify_visitor_scan(
+                        res["symbol"],
+                        res["swap_guard"],
+                        int(res["safety_score"]),
+                        lang,
+                        self._client_ip(),
+                        self.headers.get("User-Agent", ""),
+                        via="Web 掃描",
+                    )
                     self._send_json(200, res)
                 except Exception as exc:
                     self._send_json(400, {"error": str(exc)})
@@ -391,8 +412,23 @@ def make_handler(app: AlphaGateApp):
                     lang=lang,
                 )
                 if not ok:
+                    app.notifier.notify_checkout_intent(
+                        f"/api/pro/dossier ({token_q})",
+                        app.settings.x402_price_dossier_usdc,
+                        lang,
+                        self._client_ip(),
+                        self.headers.get("User-Agent", ""),
+                    )
                     self._send_json(402, info, extra_headers={"X-Payment-Required": "x402"})
                     return
+                if info.get("auth_mode") == "x402_usdc":
+                    app.notifier.notify_revenue(
+                        "x402_call",
+                        float(info.get("amount_usdc") or app.settings.x402_price_dossier_usdc),
+                        str(info.get("payer") or ""),
+                        f"/api/pro/dossier ({token_q})",
+                        lang,
+                    )
                 try:
                     res = app.engines.full_trap_dossier(token_q, trade_size_usd=size_usd, lang=lang)
                     res["billing"] = info
@@ -420,8 +456,23 @@ def make_handler(app: AlphaGateApp):
                     lang=lang,
                 )
                 if not ok:
+                    app.notifier.notify_checkout_intent(
+                        f"/api/pro/clmm-range ({token_q})",
+                        app.settings.x402_price_alpha_usdc,
+                        lang,
+                        self._client_ip(),
+                        self.headers.get("User-Agent", ""),
+                    )
                     self._send_json(402, info, extra_headers={"X-Payment-Required": "x402"})
                     return
+                if info.get("auth_mode") == "x402_usdc":
+                    app.notifier.notify_revenue(
+                        "x402_call",
+                        float(info.get("amount_usdc") or app.settings.x402_price_alpha_usdc),
+                        str(info.get("payer") or ""),
+                        f"/api/pro/clmm-range ({token_q})",
+                        lang,
+                    )
                 try:
                     res = app.engines.optimize_clmm_range(token_q, capital_usd=cap, lang=lang)
                     res["billing"] = info
@@ -453,7 +504,16 @@ def make_handler(app: AlphaGateApp):
 
             if path == "/mcp":
                 resp = handle_mcp_jsonrpc(
-                    app.settings, app.store, app.engines, app.polyquant, app.rpc, body, headers=self._headers_dict()
+                    app.settings,
+                    app.store,
+                    app.engines,
+                    app.polyquant,
+                    app.rpc,
+                    body,
+                    headers=self._headers_dict(),
+                    notifier=app.notifier,
+                    client_ip=self._client_ip(),
+                    user_agent=self.headers.get("User-Agent", ""),
                 )
                 self._send_json(200, resp)
                 return
@@ -468,6 +528,14 @@ def make_handler(app: AlphaGateApp):
                         self._send_json(403, {"blocked": True, "error": "Token blocked by AlphaGate Pre-Trade Guard.", "preview": preview})
                         return
                     swap = app.engines.build_swap_quote(out_token, amount_usd=amount_usd, user_public_key=user_pk, lang=lang)
+                    app.notifier.notify_swap_intent(
+                        swap["output_symbol"],
+                        amount_usd,
+                        float(swap.get("est_net_integrator_fee_usd") or 0.0),
+                        lang,
+                        self._client_ip(),
+                        channel="Web",
+                    )
                     self._send_json(200, {"guard": preview["swap_guard"], "safety_score": preview["safety_score"], "swap": swap})
                 except Exception as exc:
                     self._send_json(400, {"error": str(exc)})
@@ -483,6 +551,14 @@ def make_handler(app: AlphaGateApp):
                         self._send_json(403, {"message": "Blocked by AlphaGate Pre-Trade Guard."})
                         return
                     swap = app.engines.build_swap_quote(mint, amount_usd=amount_usd, user_public_key=account, lang=lang)
+                    app.notifier.notify_swap_intent(
+                        swap["output_symbol"],
+                        amount_usd,
+                        float(swap.get("est_net_integrator_fee_usd") or 0.0),
+                        lang,
+                        self._client_ip(),
+                        channel="Blink",
+                    )
                     self._send_json(
                         200,
                         {
@@ -540,6 +616,13 @@ def make_handler(app: AlphaGateApp):
                         "message": f"Pay {amount_usdc:.2f} USDC for AlphaGate {plan}",
                     }
                 )
+                app.notifier.notify_checkout_intent(
+                    plan,
+                    amount_usdc,
+                    lang,
+                    self._client_ip(),
+                    self.headers.get("User-Agent", ""),
+                )
                 self._send_json(200, tx_pack)
                 return
 
@@ -591,6 +674,13 @@ def make_handler(app: AlphaGateApp):
                     tx_signature=tx_sig,
                     telegram_chat_id=str(body.get("telegram_chat_id") or ""),
                     webhook_url=str(body.get("webhook_url") or ""),
+                )
+                app.notifier.notify_revenue(
+                    plan,
+                    float(ver.get("amount_usdc") or min_usdc),
+                    str(ver.get("payer") or ""),
+                    "/api/keys/purchase",
+                    lang,
                 )
                 self._send_json(201, {"verified": True, **issued})
                 return

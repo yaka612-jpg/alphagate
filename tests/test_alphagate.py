@@ -512,6 +512,44 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertGreaterEqual(tr["discovered_tokens_count"], 1)
         self.assertGreater(tr["total_indexed_seo_pages"], 150)
 
+    def test_13_owner_telegram_notifier_filters_bots_and_alerts_real_usage(self) -> None:
+        from alphagate.notifier import OwnerTelegramNotifier
+
+        sent_msgs: list[str] = []
+        notifier = OwnerTelegramNotifier(self.settings, sender_fn=lambda txt: (sent_msgs.append(txt) or True))
+        self.app.notifier = notifier
+
+        # 1. Googlebot & loopback & MCP tools/list MUST NOT trigger any Telegram alert
+        self._req("/report/ko/BONK", headers={"X-Forwarded-For": "66.249.66.1", "User-Agent": "Mozilla/5.0 (compatible; Googlebot/2.1)"})
+        self._req("/api/free/quick-audit?token=BONK", headers={"X-Forwarded-For": "127.0.0.1", "User-Agent": "Mozilla/5.0"})
+        self._req("/mcp", method="POST", body={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, headers={"X-Forwarded-For": "198.51.100.42"})
+        self.assertEqual(len(sent_msgs), 0)
+
+        # 2. Real external user scanning NVDAx -> triggers 1 alert; repeat within cooldown -> no spam!
+        user_hdr = {"X-Forwarded-For": "198.51.100.42", "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X)"}
+        self._req("/api/free/quick-audit?token=NVDAx&lang=zh-TW", headers=user_hdr)
+        self._req("/api/free/quick-audit?token=NVDAx&lang=zh-TW", headers=user_hdr)
+        self.assertEqual(len(sent_msgs), 1)
+        self.assertIn("有人用緊", sent_msgs[0])
+
+        # 3. Real AI Agent MCP tools/call + Swap + x402 0.50 USDC revenue -> all notify cleanly
+        self._req(
+            "/mcp",
+            method="POST",
+            body={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "alphagate_quick_risk_check", "arguments": {"token": "SOL", "lang": "ko"}}},
+            headers=user_hdr,
+        )
+        self._req("/api/swap/build", method="POST", body={"output_token": "SOL", "amount_usd": 200}, headers=user_hdr)
+        sig = "5NotifyRevSig666666666666666666666666666666666666666666666666666"
+        self.rpc.register_usdc_tx(sig, 0.50)
+        self._req("/api/pro/dossier?token=BONK&lang=ko", headers={**user_hdr, "X-Payment-Signature": sig})
+
+        joined = "\n".join(sent_msgs)
+        self.assertIn("MCP 呼叫", joined)
+        self.assertIn("Swap 報價", joined)
+        self.assertIn("真錢入帳", joined)
+        self.assertIn("+0.50 USDC", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

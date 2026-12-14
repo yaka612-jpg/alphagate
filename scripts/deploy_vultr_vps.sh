@@ -54,6 +54,37 @@ sed -i "s|^MERCHANT_SOLANA_WALLET=.*|MERCHANT_SOLANA_WALLET=${WALLET_VAL}|" "$EN
 sed -i 's|^JUPITER_REFERRAL_ACCOUNT=.*|JUPITER_REFERRAL_ACCOUNT=Ep4jXoygLPeFLtdQyNoVK5Ug4de9Jq1ijgfJhsuukYyN|' "$ENV_FILE"
 sed -i 's|^X402_PRICE_DOSSIER_USDC=.*|X402_PRICE_DOSSIER_USDC=0.50|' "$ENV_FILE"
 
+# Securely inherit owner's 1-way Telegram alert credentials server-side (never printed!)
+if [[ -f /home/root/pred_arb_bot/.env ]]; then
+  python3 - <<'PYEOF'
+from pathlib import Path
+src = {}
+for line in Path("/home/root/pred_arb_bot/.env").read_text(encoding="utf-8").splitlines():
+    s = line.strip()
+    if s and not s.startswith("#") and "=" in s:
+        k, v = s.split("=", 1)
+        src[k.strip()] = v.strip()
+env_p = Path("/home/root/alphagate/.env")
+lines = env_p.read_text(encoding="utf-8").splitlines()
+out = []
+seen = set()
+for line in lines:
+    if line.startswith("TELEGRAM_BOT_TOKEN=") and src.get("TELEGRAM_BOT_TOKEN"):
+        out.append("TELEGRAM_BOT_TOKEN=" + src["TELEGRAM_BOT_TOKEN"])
+        seen.add("TELEGRAM_BOT_TOKEN")
+    elif line.startswith("TELEGRAM_CHAT_ID=") and src.get("TELEGRAM_CHAT_ID"):
+        out.append("TELEGRAM_CHAT_ID=" + src["TELEGRAM_CHAT_ID"])
+        seen.add("TELEGRAM_CHAT_ID")
+    else:
+        out.append(line)
+for k in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"):
+    if k not in seen and src.get(k):
+        out.append(f"{k}={src[k]}")
+env_p.write_text("\n".join(out) + "\n", encoding="utf-8")
+PYEOF
+  chmod 600 "$ENV_FILE"
+fi
+
 cp /home/root/alphagate/systemd/alphagate.service /etc/systemd/system/alphagate.service
 systemctl daemon-reload
 systemctl enable alphagate.service

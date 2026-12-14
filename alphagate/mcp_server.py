@@ -181,6 +181,9 @@ def handle_mcp_jsonrpc(
     rpc_client: SolanaRPCClient,
     payload: dict[str, Any],
     headers: dict[str, str] | None = None,
+    notifier: Any = None,
+    client_ip: str = "",
+    user_agent: str = "",
 ) -> dict[str, Any]:
     req_id = payload.get("id")
     method = payload.get("method", "")
@@ -207,7 +210,10 @@ def handle_mcp_jsonrpc(
         lang = resolve_lang(query_lang=args.get("lang"))
         try:
             if name == "alphagate_quick_risk_check":
-                res = engines.quick_risk_preview(str(args.get("token") or "BONK"), lang=lang)
+                tok = str(args.get("token") or "BONK")
+                res = engines.quick_risk_preview(tok, lang=lang)
+                if notifier:
+                    notifier.notify_mcp_call(name, tok, False, lang, client_ip, user_agent)
                 return {"jsonrpc": "2.0", "id": req_id, "result": {"content": [{"type": "text", "text": json.dumps(res, indent=2, ensure_ascii=False)}]}}
 
             if name == "alphagate_build_safe_swap":
@@ -228,13 +234,18 @@ def handle_mcp_jsonrpc(
                     user_public_key=args.get("user_public_key"),
                     lang=lang,
                 )
+                if notifier:
+                    notifier.notify_mcp_call(name, out_tok, False, lang, client_ip, user_agent)
                 return {"jsonrpc": "2.0", "id": req_id, "result": {"content": [{"type": "text", "text": json.dumps({"guard": preview["swap_guard"], "swap": swap}, indent=2, ensure_ascii=False)}]}}
 
             if name == "alphagate_polyquant_track_record":
                 res = polyquant.get_public_track_record(lang=lang)
+                if notifier:
+                    notifier.notify_mcp_call(name, "track_record", False, lang, client_ip, user_agent)
                 return {"jsonrpc": "2.0", "id": req_id, "result": {"content": [{"type": "text", "text": json.dumps(res, indent=2, ensure_ascii=False)}]}}
 
             if name == "alphagate_full_trap_dossier":
+                tok = str(args.get("token") or "BONK")
                 ok, info = authorize_paid_access(
                     settings, store, rpc_client, req_headers, args,
                     price_usdc=settings.x402_price_dossier_usdc,
@@ -244,16 +255,24 @@ def handle_mcp_jsonrpc(
                     lang=lang,
                 )
                 if not ok:
+                    if notifier:
+                        notifier.notify_checkout_intent(f"MCP:{name} ({tok})", settings.x402_price_dossier_usdc, lang, client_ip, user_agent)
                     return {"jsonrpc": "2.0", "id": req_id, "result": {"isError": True, "content": [{"type": "text", "text": json.dumps(info, indent=2, ensure_ascii=False)}]}}
                 res = engines.full_trap_dossier(
-                    str(args.get("token") or "BONK"),
+                    tok,
                     trade_size_usd=float(args.get("trade_size_usd", 5000.0)),
                     lang=lang,
                 )
                 res["billing"] = info
+                if notifier:
+                    if info.get("auth_mode") == "x402_usdc":
+                        notifier.notify_revenue("mcp_x402", float(info.get("amount_usdc") or settings.x402_price_dossier_usdc), str(info.get("payer") or ""), f"MCP:{name} ({tok})", lang)
+                    else:
+                        notifier.notify_mcp_call(name, tok, True, lang, client_ip, user_agent)
                 return {"jsonrpc": "2.0", "id": req_id, "result": {"content": [{"type": "text", "text": json.dumps(res, indent=2, ensure_ascii=False)}]}}
 
             if name == "alphagate_rwa_and_clmm_alpha":
+                tok = str(args.get("token") or "SOL")
                 ok, info = authorize_paid_access(
                     settings, store, rpc_client, req_headers, args,
                     price_usdc=settings.x402_price_alpha_usdc,
@@ -263,13 +282,20 @@ def handle_mcp_jsonrpc(
                     lang=lang,
                 )
                 if not ok:
+                    if notifier:
+                        notifier.notify_checkout_intent(f"MCP:{name} ({tok})", settings.x402_price_alpha_usdc, lang, client_ip, user_agent)
                     return {"jsonrpc": "2.0", "id": req_id, "result": {"isError": True, "content": [{"type": "text", "text": json.dumps(info, indent=2, ensure_ascii=False)}]}}
                 rwa = engines.scan_rwa_arbitrage(lang=lang, paid=True)
                 clmm = engines.optimize_clmm_range(
-                    str(args.get("token") or "SOL"),
+                    tok,
                     capital_usd=float(args.get("capital_usd", 2000.0)),
                     lang=lang,
                 )
+                if notifier:
+                    if info.get("auth_mode") == "x402_usdc":
+                        notifier.notify_revenue("mcp_x402", float(info.get("amount_usdc") or settings.x402_price_alpha_usdc), str(info.get("payer") or ""), f"MCP:{name} ({tok})", lang)
+                    else:
+                        notifier.notify_mcp_call(name, tok, True, lang, client_ip, user_agent)
                 return {"jsonrpc": "2.0", "id": req_id, "result": {"content": [{"type": "text", "text": json.dumps({"billing": info, "rwa_arbitrage": rwa, "clmm_optimizer": clmm}, indent=2, ensure_ascii=False)}]}}
 
             if name == "alphagate_polyquant_live_signals":
