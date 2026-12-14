@@ -356,9 +356,10 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertEqual(clmm["billing"]["credits_remaining"], 799)
         self.assertEqual(len(clmm["frontier"]), 7)
 
-        # Revenue telemetry reflects the $10 USDC purchase
+        # Revenue stays private in SQLite (not exposed on public /api/health)
         _, _, h_raw = self._req("/api/health")
-        rev = json.loads(h_raw)["revenue"]
+        self.assertNotIn("revenue", json.loads(h_raw))
+        rev = self.store.get_revenue_summary()
         self.assertGreaterEqual(rev["realized_usdc_30d"], 10.0)
 
     def test_08_polyquant_15s_front_run_shield_and_free_delay(self) -> None:

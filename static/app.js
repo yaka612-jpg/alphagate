@@ -233,9 +233,6 @@
   async function loadHealth() {
     const res = await fetch("/api/health");
     const data = await res.json();
-    const rev = data.revenue || {};
-    $("goal-text").textContent = `$${(rev.combined_projected_usd_30d || 0).toFixed(2)} / $${(rev.monthly_target_usdc || 220).toFixed(2)}`;
-    $("cache-pill").textContent = `Cache ${rev.cache_hit_rate_pct || 0}%`;
     if (!data.live_wallet_configured) $("wallet-warn").classList.remove("hidden");
 
     const chips = $("quick-chips");
@@ -270,7 +267,6 @@
     $("rwa-card-title").textContent = uiStrings.rwa_card_title;
     $("btn-simple-rwa").textContent = uiStrings.rwa_unlock_btn;
     $("brand-tagline").textContent = uiStrings.brand_tagline;
-    $("goal-label").textContent = uiStrings.goal_label;
     $("tab-btn-keys").textContent = uiStrings.tab_keys;
     $("tab-btn-growth").textContent = uiStrings.tab_growth;
     $("btn-build-credits").textContent = `⚡ ${uiStrings.cta_buy_credits}`;

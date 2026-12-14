@@ -291,7 +291,6 @@ def make_handler(app: AlphaGateApp):
                             "pro_monthly_usdc": s.pro_monthly_usdc,
                             "pro_monthly_credits": s.pro_monthly_credits,
                         },
-                        "revenue": app.store.get_revenue_summary(s.monthly_target_usdc),
                         "curated_tokens": [v["symbol"] for v in KNOWN_TOKENS.values()],
                     },
                 )
