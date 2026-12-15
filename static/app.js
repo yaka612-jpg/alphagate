@@ -7,6 +7,9 @@
     : (SUPPORTED.includes(pathSeg) ? pathSeg : "en");
   let uiStrings = null;
   let walletPubkey = "";
+  let activeTokenMint = "";
+  let spotlightList = [];
+  let cachedSolPrice = 195.0;
   let currentMode = (window.location.hash === "#pro" || window.location.hash === "#keys")
     ? "pro"
     : (localStorage.getItem("alphagate_mode") || "simple");
@@ -62,23 +65,30 @@
     return { provider, pubkey: walletPubkey };
   }
 
-  async function payUsdcWithPhantom(plan, statusEl) {
+  async function payWithPhantom(plan, currency, statusEl) {
+    const cur = (currency || "SOL").toUpperCase();
     const conn = await connectPhantom();
     if (!conn) return null;
-    if (statusEl) statusEl.textContent = "Building Solana USDC transaction...";
+    if (statusEl) statusEl.textContent = `Building Solana ${cur} transaction...`;
     const txRes = await fetch("/api/pay/build-tx", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ plan, payer: conn.pubkey }),
+      body: JSON.stringify({ plan, currency: cur, payer: conn.pubkey }),
     });
     const txData = await txRes.json();
     if (!txData.transaction) {
       if (statusEl) {
-        statusEl.innerHTML = `Send <strong>${esc(txData.amount_usdc)} USDC</strong> to <code>${esc(txData.recipient)}</code>`;
+        const amtText = cur === "SOL"
+          ? `${esc(txData.amount_sol)} SOL (~$${esc(txData.amount_usdc)})`
+          : `${esc(txData.amount_usdc)} USDC`;
+        statusEl.innerHTML = `Send <strong>${amtText}</strong> to <code>${esc(txData.recipient)}</code>`;
       }
       return null;
     }
-    if (statusEl) statusEl.textContent = `Please approve ${txData.amount_usdc} USDC in Phantom...`;
+    const approveAmt = cur === "SOL"
+      ? `${txData.amount_sol} SOL (~$${txData.amount_usdc})`
+      : `${txData.amount_usdc} USDC`;
+    if (statusEl) statusEl.textContent = `Please approve ${approveAmt} in Phantom...`;
     const { Transaction } = await import("https://esm.sh/@solana/web3.js@1.95.8");
     const rawBytes = Uint8Array.from(atob(txData.transaction), (c) => c.charCodeAt(0));
     const tx = Transaction.from(rawBytes);
@@ -96,27 +106,32 @@
     return h;
   }
 
-  // Friendly inline payment prompt (hides raw x402 JSON inside collapsible <details>)
+  // Friendly inline payment prompt (supports direct Native SOL or USDC via Phantom)
   function renderFriendlyPaywall(container, title, url, plan, priceUsdc, data, onUnlocked) {
     const uid = `pay-${Math.random().toString(36).slice(2, 8)}`;
     const payTo = data?.accepts?.[0]?.payTo || "";
+    const solAccept = (data?.accepts || []).find((a) => a?.extra?.symbol === "SOL");
+    const solAmt = solAccept?.extra?.priceSol
+      ? Number(solAccept.extra.priceSol).toFixed(4)
+      : (Number(priceUsdc || 1) / Math.max(20, cachedSolPrice)).toFixed(4);
     container.classList.remove("hidden");
     container.innerHTML = `
       <div class="pay-box">
         <div class="card-head" style="margin-bottom:8px">
           <strong>⚡ ${esc(title)}</strong>
-          <span class="chip warn">${esc(priceUsdc)} USDC</span>
+          <span class="chip warn">${esc(priceUsdc)} USDC / ~${esc(solAmt)} SOL</span>
         </div>
-        <p class="muted" style="margin:0 0 12px">One-time micro-payment via Solana USDC — unlocks instantly without subscription.</p>
+        <p class="muted" style="margin:0 0 12px">One-time micro-payment — pay directly in native <strong>SOL</strong> or <strong>USDC</strong>, unlocks instantly without subscription.</p>
         <div class="row">
-          <button class="btn primary" id="${uid}-phantom" type="button">⚡ Phantom 閃付 ${esc(priceUsdc)} USDC 解鎖</button>
+          <button class="btn primary" id="${uid}-phantom-sol" type="button">⚡ Phantom 直接俾 ~${esc(solAmt)} SOL 解鎖</button>
+          <button class="btn accent" id="${uid}-phantom-usdc" type="button">💵 Phantom 俾 ${esc(priceUsdc)} USDC 解鎖</button>
         </div>
         <div id="${uid}-status" class="muted mt-12"></div>
         <details>
-          <summary>已轉帳或使用其他銀包？貼上交易編號 / 查看 x402 開發者帳單</summary>
-          <p class="muted" style="margin:8px 0">收款地址 (Solana USDC): <code>${esc(payTo)}</code></p>
+          <summary>已轉帳（SOL 或 USDC 均可）或使用其他銀包？貼上交易編號 / 查看 x402 開發者帳單</summary>
+          <p class="muted" style="margin:8px 0">收款地址 (直接轉 SOL 或 Solana USDC 均可): <code>${esc(payTo)}</code></p>
           <div class="row">
-            <input id="${uid}-sig" type="text" placeholder="Paste Solana USDC tx signature..." />
+            <input id="${uid}-sig" type="text" placeholder="Paste Solana SOL or USDC tx signature..." />
             <button class="btn accent small" id="${uid}-verify" type="button">Verify &amp; Unlock</button>
           </div>
           <pre class="codebox">${esc(JSON.stringify(data, null, 2))}</pre>
@@ -139,9 +154,17 @@
       }
     };
 
-    $(`${uid}-phantom`).onclick = async () => {
+    $(`${uid}-phantom-sol`).onclick = async () => {
       try {
-        const sig = await payUsdcWithPhantom(plan, $(`${uid}-status`));
+        const sig = await payWithPhantom(plan, "SOL", $(`${uid}-status`));
+        if (sig) await tryUnlock(sig);
+      } catch (err) {
+        $(`${uid}-status`).textContent = `Phantom: ${err.message}`;
+      }
+    };
+    $(`${uid}-phantom-usdc`).onclick = async () => {
+      try {
+        const sig = await payWithPhantom(plan, "USDC", $(`${uid}-status`));
         if (sig) await tryUnlock(sig);
       } catch (err) {
         $(`${uid}-status`).textContent = `Phantom: ${err.message}`;
@@ -259,20 +282,26 @@
     const res = await fetch("/api/health");
     const data = await res.json();
     if (!data.live_wallet_configured) $("wallet-warn").classList.remove("hidden");
+    renderSeoAndMcp(data);
+  }
 
+  function renderSpotlightChips(tokens, activeMint = "") {
     const chips = $("quick-chips");
     chips.innerHTML = "";
-    ["BONK", "SOL", "WIF", "JUP", "NVDAx", "TSLAx", "USDY"].forEach((sym) => {
+    (tokens || []).forEach((tok) => {
       const btn = document.createElement("span");
-      btn.className = "chip btn-chip";
-      btn.textContent = sym;
+      btn.className = "chip btn-chip" + (activeMint && tok.mint === activeMint ? " active-chip" : "");
+      const volTag = Number(tok.volume_24h_usd || 0) >= 1000 ? ` · ${fmtUsd(tok.volume_24h_usd)}` : "";
+      btn.textContent = `${tok.is_new_pool ? "🔥 " : ""}${tok.symbol}${volTag}`;
+      btn.title = `${tok.name || tok.symbol} (${tok.mint})`;
       btn.onclick = () => {
-        $("token-input").value = sym;
-        runQuickAudit();
+        $("token-input").value = tok.symbol;
+        activeTokenMint = tok.mint;
+        renderSpotlightChips(spotlightList, tok.mint);
+        runQuickAudit(tok.mint, false);
       };
       chips.appendChild(btn);
     });
-    renderSeoAndMcp(data);
   }
 
   async function loadI18n(lang) {
@@ -285,7 +314,8 @@
     if (!walletPubkey) $("btn-connect-wallet").textContent = uiStrings.connect_wallet || "👻 Connect Phantom";
     $("simple-hero-title").textContent = uiStrings.simple_hero_title || uiStrings.hero_title;
     $("simple-hero-sub").textContent = uiStrings.simple_hero_sub || uiStrings.hero_sub;
-    $("token-input").placeholder = uiStrings.search_placeholder || "BONK, SOL, NVDAx...";
+    $("token-input").placeholder = uiStrings.search_placeholder || "Paste any new Solana coin mint address...";
+    if ($("hot-coins-label")) $("hot-coins-label").textContent = uiStrings.hot_new_coins_label || "🔥 Live New & Trending Coins (1-Click Check):";
     $("btn-scan").textContent = `🔍 ${uiStrings.cta_scan}`;
     $("whales-card-title").textContent = uiStrings.whales_card_title;
     $("whales-private-note").textContent = uiStrings.whales_private_note || "";
@@ -307,18 +337,26 @@
     });
   }
 
-  async function runQuickAudit() {
-    const token = ($("token-input").value || "BONK").trim();
+  async function runQuickAudit(explicitQuery = "", isAuto = false) {
+    const typed = ($("token-input").value || "").trim();
+    const token = (explicitQuery || activeTokenMint || typed).trim();
     const box = $("guard-result");
     $("dossier-result").classList.add("hidden");
     box.classList.remove("hidden");
-    box.innerHTML = `<div class="muted">🔍 Checking ${esc(token)} on Solana...</div>`;
+    box.innerHTML = `<div class="muted">🔍 Checking ${esc(token || "trending Solana coin")} on Solana...</div>`;
 
-    const res = await fetch(`/api/free/quick-audit?token=${encodeURIComponent(token)}&lang=${encodeURIComponent(currentLang)}`);
+    const autoQs = isAuto ? "&auto=1" : "";
+    const tokQs = token ? `token=${encodeURIComponent(token)}&` : "";
+    const res = await fetch(`/api/free/quick-audit?${tokQs}lang=${encodeURIComponent(currentLang)}${autoQs}`);
     const data = await res.json();
     if (!res.ok) {
       box.innerHTML = `<div class="chip block">${esc(data.error || "Error")}</div>`;
       return;
+    }
+    if (data.mint) {
+      activeTokenMint = data.mint;
+      if (!$("token-input").value.trim()) $("token-input").value = data.symbol || data.mint;
+      renderSpotlightChips(spotlightList, data.mint);
     }
 
     const guard = data.swap_guard || "WARN";
@@ -370,9 +408,9 @@
       <div class="grid-2">
         ${swapActionHtml}
         <div class="sub-card">
-          <h4>${esc(uiStrings?.deep_box_title || "Deep Audit (0.5 USDC)")}</h4>
+          <h4>${esc(uiStrings?.deep_box_title || "Deep Audit (1 USDC / SOL)")}</h4>
           <ul class="clean-list">${bullets}</ul>
-          <button class="btn accent full" id="btn-unlock-dossier-inline" type="button">🔓 ${esc(uiStrings?.cta_unlock_x402 || "Unlock Full Dossier (0.5 USDC)")}</button>
+          <button class="btn accent full" id="btn-unlock-dossier-inline" type="button">🔓 ${esc(uiStrings?.cta_unlock_x402 || "Unlock Full Dossier (1 USDC / SOL)")}</button>
         </div>
       </div>
     `;
@@ -419,7 +457,8 @@
   }
 
   async function unlockDossier() {
-    const token = ($("token-input").value || "BONK").trim();
+    const token = (activeTokenMint || $("token-input").value || "").trim();
+    const displaySym = ($("token-input").value || token || "Token").trim();
     const box = $("dossier-result");
     const url = `/api/pro/dossier?token=${encodeURIComponent(token)}&lang=${encodeURIComponent(currentLang)}`;
     const res = await fetch(url, { headers: authHeaders() });
@@ -427,7 +466,8 @@
     if (res.status === 200) {
       renderUnlockedDossier(box, data);
     } else {
-      renderFriendlyPaywall(box, `${token} Full Trap Dossier`, url, "x402_dossier", "0.5", data, (okData) => renderUnlockedDossier(box, okData));
+      const priceU = data?.accepts?.[0]?.extra?.priceUsdc ?? "1.0";
+      renderFriendlyPaywall(box, `${displaySym} Full Trap Dossier`, url, "x402_dossier", String(priceU), data, (okData) => renderUnlockedDossier(box, okData));
     }
   }
 
@@ -459,7 +499,8 @@
     $("simple-rwa-box").querySelectorAll(".rwa-swap-pick").forEach((btn) => {
       btn.onclick = () => {
         $("token-input").value = btn.dataset.sym;
-        runQuickAudit();
+        activeTokenMint = "";
+        runQuickAudit(btn.dataset.sym, false);
         window.scrollTo({ top: 0, behavior: "smooth" });
       };
     });
@@ -487,6 +528,9 @@
   async function loadTrendingSeo() {
     const res = await fetch(`/api/seo/trending?lang=${encodeURIComponent(currentLang)}`);
     const data = await res.json();
+    if (data.sol_price_usd) cachedSolPrice = Number(data.sol_price_usd);
+    spotlightList = data.spotlight_tokens || [];
+    renderSpotlightChips(spotlightList, activeTokenMint);
     $("seo-count-pill").textContent = `${data.total_indexed_seo_pages || 153} SEO Pages`;
     const grid = $("trending-seo-box");
     grid.innerHTML = "";
@@ -505,14 +549,16 @@
       };
       grid.appendChild(div);
     });
+    return data;
   }
 
-  async function handleBuyPlan(plan) {
+  async function handleBuyPlan(plan, currency = "USDC") {
+    const cur = (currency || "USDC").toUpperCase();
     $("purchase-plan").value = plan;
     const info = $("checkout-info");
     if (getPhantom()) {
       try {
-        const sig = await payUsdcWithPhantom(plan, info);
+        const sig = await payWithPhantom(plan, cur, info);
         if (sig) {
           $("purchase-tx-sig").value = sig;
           for (let i = 0; i < 8; i++) {
@@ -527,10 +573,13 @@
     const res = await fetch("/api/pay/build-tx", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ plan }),
+      body: JSON.stringify({ plan, currency: cur }),
     });
     const data = await res.json();
-    info.innerHTML = `Send <strong>${esc(data.amount_usdc)} USDC</strong> to <code>${esc(data.recipient)}</code>`;
+    const amtText = cur === "SOL"
+      ? `${esc(data.amount_sol)} SOL (~$${esc(data.amount_usdc)})`
+      : `${esc(data.amount_usdc)} USDC`;
+    info.innerHTML = `Send <strong>${amtText}</strong> to <code>${esc(data.recipient)}</code>`;
   }
 
   async function verifyPurchase() {
@@ -560,14 +609,17 @@
   $("mode-pro-btn").onclick = () => setMode("pro");
   $("lang-select").onchange = (ev) => {
     loadI18n(ev.target.value).then(() => {
-      runQuickAudit();
+      runQuickAudit(activeTokenMint || $("token-input").value, true);
       loadAlphaPreviews();
       loadTrendingSeo();
     });
   };
   $("btn-connect-wallet").onclick = connectPhantom;
-  $("btn-scan").onclick = runQuickAudit;
-  $("token-input").addEventListener("keydown", (e) => { if (e.key === "Enter") runQuickAudit(); });
+  $("token-input").addEventListener("input", () => { activeTokenMint = ""; });
+  $("btn-scan").onclick = () => runQuickAudit($("token-input").value, false);
+  $("token-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") runQuickAudit($("token-input").value, false);
+  });
 
   document.querySelectorAll(".tab").forEach((btn) => {
     btn.onclick = () => {
@@ -589,8 +641,10 @@
     else renderFriendlyPaywall(box, `CLMM 7-Width Frontier (${tok})`, url, "x402_alpha", "0.03", data, (ok) => renderUnlockedClmm(box, ok));
   };
 
-  $("btn-build-credits").onclick = () => handleBuyPlan("credit_pack");
-  $("btn-build-pro").onclick = () => handleBuyPlan("pro_monthly");
+  $("btn-build-credits").onclick = () => handleBuyPlan("credit_pack", "USDC");
+  if ($("btn-build-credits-sol")) $("btn-build-credits-sol").onclick = () => handleBuyPlan("credit_pack", "SOL");
+  $("btn-build-pro").onclick = () => handleBuyPlan("pro_monthly", "USDC");
+  if ($("btn-build-pro-sol")) $("btn-build-pro-sol").onclick = () => handleBuyPlan("pro_monthly", "SOL");
   $("btn-verify-purchase").onclick = verifyPurchase;
   $("btn-check-key").onclick = async () => {
     const res = await fetch("/api/keys/status", { headers: authHeaders() });
@@ -603,13 +657,24 @@
     await loadTrendingSeo();
   };
 
-  if (params.get("token")) $("token-input").value = params.get("token");
+  const urlTok = (params.get("token") || "").trim();
+  if (urlTok) $("token-input").value = urlTok;
   setMode(currentMode);
 
-  loadI18n(currentLang).then(() => {
+  loadI18n(currentLang).then(async () => {
     loadHealth();
-    runQuickAudit();
     loadAlphaPreviews();
-    loadTrendingSeo();
+    const trend = await loadTrendingSeo();
+    if (urlTok) {
+      runQuickAudit(urlTok, false);
+    } else if (trend?.spotlight_tokens?.length) {
+      const top = trend.spotlight_tokens[0];
+      $("token-input").value = top.symbol;
+      activeTokenMint = top.mint;
+      renderSpotlightChips(spotlightList, top.mint);
+      runQuickAudit(top.mint, true);
+    } else {
+      runQuickAudit("", true);
+    }
   });
 })();

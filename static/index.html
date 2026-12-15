@@ -35,9 +35,10 @@
 
     <section class="card search-card">
       <div class="search-row">
-        <input id="token-input" class="search-input" type="text" value="BONK" placeholder="Enter symbol (BONK, SOL, NVDAx) or paste Solana mint..." />
+        <input id="token-input" class="search-input" type="text" value="" placeholder="Paste any new Solana coin mint address, or pick a trending coin below..." />
         <button id="btn-scan" class="btn primary big" type="button">🔍 Check Safety</button>
       </div>
+      <div id="hot-coins-label" class="hot-coins-label">🔥 Live New &amp; Trending Coins (1-Click Check):</div>
       <div class="quick-chips" id="quick-chips"></div>
     </section>
 
@@ -111,7 +112,10 @@
             <li>Zero per-call on-chain latency</li>
             <li>Works on REST API &amp; MCP Server</li>
           </ul>
-          <button class="btn primary full" id="btn-build-credits" type="button">⚡ Pay 10 USDC with Phantom / Checkout</button>
+          <div class="row" style="margin-top:12px">
+            <button class="btn primary" style="flex:1" id="btn-build-credits-sol" type="button">⚡ Pay with SOL</button>
+            <button class="btn accent" style="flex:1" id="btn-build-credits" type="button">💵 Pay 10 USDC</button>
+          </div>
         </div>
         <div class="card pricing-card featured">
           <span class="chip">Best Value</span>
@@ -122,7 +126,10 @@
             <li>Real-time 15s-shielded PolyQuant Whale &amp; Weather signals</li>
             <li>Full 9-asset RWA parity &amp; CLMM optimizer</li>
           </ul>
-          <button class="btn primary full" id="btn-build-pro" type="button">⚡ Pay 19 USDC with Phantom / Checkout</button>
+          <div class="row" style="margin-top:12px">
+            <button class="btn primary" style="flex:1" id="btn-build-pro-sol" type="button">⚡ Pay with SOL</button>
+            <button class="btn accent" style="flex:1" id="btn-build-pro" type="button">💵 Pay 19 USDC</button>
+          </div>
         </div>
       </div>
 

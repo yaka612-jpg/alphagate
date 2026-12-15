@@ -52,7 +52,7 @@ sed -i 's|^HOST=.*|HOST=127.0.0.1|' "$ENV_FILE"
 sed -i 's|^PUBLIC_BASE_URL=.*|PUBLIC_BASE_URL=https://alphagate402.xyz|' "$ENV_FILE"
 sed -i "s|^MERCHANT_SOLANA_WALLET=.*|MERCHANT_SOLANA_WALLET=${WALLET_VAL}|" "$ENV_FILE"
 sed -i 's|^JUPITER_REFERRAL_ACCOUNT=.*|JUPITER_REFERRAL_ACCOUNT=Ep4jXoygLPeFLtdQyNoVK5Ug4de9Jq1ijgfJhsuukYyN|' "$ENV_FILE"
-sed -i 's|^X402_PRICE_DOSSIER_USDC=.*|X402_PRICE_DOSSIER_USDC=0.50|' "$ENV_FILE"
+sed -i 's|^X402_PRICE_DOSSIER_USDC=.*|X402_PRICE_DOSSIER_USDC=1.00|' "$ENV_FILE"
 
 # Securely inherit owner's 1-way Telegram alert credentials server-side (never printed!)
 if [[ -f /home/root/pred_arb_bot/.env ]]; then

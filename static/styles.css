@@ -129,13 +129,15 @@ input, select {
 .clean-list { margin: 0 0 12px; padding-left: 18px; color: var(--muted); font-size: 0.9rem; }
 .clean-list li { margin-bottom: 5px; }
 
-.quick-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.hot-coins-label { margin-top: 14px; color: var(--muted); font-size: 0.82rem; font-weight: 600; }
+.quick-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .chip {
   display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 600;
   background: #17233b; border: 1px solid var(--border); color: var(--accent);
 }
 .chip.btn-chip { cursor: pointer; }
 .chip.btn-chip:hover { border-color: var(--accent); color: #fff; }
+.chip.btn-chip.active-chip { border-color: var(--primary); color: #fff; background: rgba(16, 185, 129, 0.18); }
 .chip.allow { color: var(--primary); border-color: rgba(16, 185, 129, 0.5); background: rgba(16, 185, 129, 0.1); }
 .chip.warn { color: var(--warn); border-color: rgba(245, 158, 11, 0.5); background: rgba(245, 158, 11, 0.1); }
 .chip.block { color: var(--danger); border-color: rgba(239, 68, 68, 0.5); background: rgba(239, 68, 68, 0.1); }

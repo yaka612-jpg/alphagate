@@ -174,13 +174,26 @@ class OwnerTelegramNotifier:
 
     # ---------------- Event Triggers ----------------
 
-    def notify_revenue(self, kind: str, amount_usdc: float, payer: str, endpoint: str, lang: str = "en") -> None:
+    def notify_revenue(
+        self,
+        kind: str,
+        amount_usdc: float,
+        payer: str,
+        endpoint: str,
+        lang: str = "en",
+        currency: str = "USDC",
+        amount_sol: float = 0.0,
+    ) -> None:
         if not self.enabled:
             return
         p = (payer or "unknown").strip()
         p_short = f"{p[:6]}...{p[-4:]}" if len(p) > 12 else p
+        if str(currency).upper() == "SOL" and float(amount_sol or 0.0) > 0:
+            amt_label = f"+{float(amount_sol):.4f} SOL (~${float(amount_usdc):.2f})"
+        else:
+            amt_label = f"+{float(amount_usdc):.2f} USDC"
         msg = (
-            f"💰 [AlphaGate 真錢入帳] +{float(amount_usdc):.2f} USDC ({kind})\n"
+            f"💰 [AlphaGate 真錢入帳] {amt_label} ({kind})\n"
             f"端點: {endpoint} · 語系: {lang}\n"
             f"付款銀包: {p_short}"
         )
@@ -252,17 +265,23 @@ class OwnerTelegramNotifier:
         client_ip: str,
         user_agent: str,
         via: str = "Web",
+        is_auto: bool = False,
     ) -> None:
         if not self.enabled or self._is_ignored_actor(client_ip, user_agent):
             return
-        is_default_bonk = token.upper() == "BONK" and via == "Web 掃描"
-        cd_key = f"scan:{client_ip}:default" if is_default_bonk else f"scan:{client_ip}:{token.upper()}"
-        cd_sec = 1800.0 if is_default_bonk else 120.0
+        cd_key = f"scan:{client_ip}:auto_home" if is_auto else f"scan:{client_ip}:{token.upper()}"
+        cd_sec = 1800.0 if is_auto else 120.0
         if not self._check_cooldown(cd_key, cd_sec, is_free_tier=True):
             return
         uniq_cnt = self._record_unique_ip(client_ip)
-        msg = (
-            f"👀 [AlphaGate 有人用緊] 查詢 {token} ({guard} {score}/100)\n"
-            f"入口: {via} · 語系: {lang} · 來源: {_mask_ip(client_ip)} ({_short_ua(user_agent)}) · 今日獨立訪客: {uniq_cnt}"
-        )
+        if is_auto:
+            msg = (
+                f"🌐 [AlphaGate 訪客入站] 打開首頁 (自動預覽新幣 {token} · {guard} {score}/100)\n"
+                f"語系: {lang} · 來源: {_mask_ip(client_ip)} ({_short_ua(user_agent)}) · 今日獨立訪客: {uniq_cnt}"
+            )
+        else:
+            msg = (
+                f"🔎 [AlphaGate 真人查幣] 主動查詢 {token} ({guard} {score}/100)\n"
+                f"入口: {via} · 語系: {lang} · 來源: {_mask_ip(client_ip)} ({_short_ua(user_agent)}) · 今日獨立訪客: {uniq_cnt}"
+            )
         self._enqueue(msg)

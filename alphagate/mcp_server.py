@@ -18,7 +18,7 @@ from .solana_pay import (
     build_x402_challenge,
     extract_api_key,
     extract_payment_signature,
-    verify_solana_usdc_transfer,
+    verify_solana_payment,
 )
 from .store import AlphaGateStore
 
@@ -61,7 +61,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "alphagate_full_trap_dossier",
-        "description": "[PAID: 0.5 USDC via x402 or 1 API Credit] Full 4-step Solana RPC Token-2022 audit (permanentDelegate, transferFee, mint/freeze authority), Top-10 whale concentration, wash-trade check, and Kyle's Lambda exit slippage.",
+        "description": "[PAID: 1.00 USDC or equivalent native SOL via x402, or 1 API Credit] Full 4-step Solana RPC Token-2022 audit (permanentDelegate, transferFee, mint/freeze authority), Top-10 whale concentration, wash-trade check, and Kyle's Lambda exit slippage.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -69,7 +69,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "trade_size_usd": {"type": "number", "default": 5000.0},
                 "lang": {"type": "string", "enum": list(SUPPORTED_LANGS), "default": "en"},
                 "api_key": {"type": "string", "description": "Optional AlphaGate API Key (ag_live_...)"},
-                "payment_signature": {"type": "string", "description": "Optional Solana USDC x402 tx signature"},
+                "payment_signature": {"type": "string", "description": "Optional Solana USDC or native SOL x402 tx signature"},
             },
             "required": ["token"],
         },
@@ -102,8 +102,9 @@ def authorize_paid_access(
     endpoint: str,
     description: str,
     lang: str,
+    sol_price_usd: float = 195.0,
 ) -> tuple[bool, dict[str, Any]]:
-    """Shared authorization gate for both REST (/api/pro/*) and MCP paid tools."""
+    """Shared authorization gate for both REST (/api/pro/*) and MCP paid tools (USDC or native SOL)."""
     api_key = extract_api_key(headers, args)
     if api_key:
         res = store.consume_api_key(api_key, cost_credits=credit_cost)
@@ -116,6 +117,7 @@ def authorize_paid_access(
             description=description,
             lang=lang,
             error_message=str(res.get("reason") or "Invalid API Key"),
+            sol_price_usd=sol_price_usd,
         )
 
     pay_sig = extract_payment_signature(headers, args)
@@ -128,13 +130,15 @@ def authorize_paid_access(
                 description=description,
                 lang=lang,
                 error_message="Replay rejected: Solana payment signature was already consumed.",
+                sol_price_usd=sol_price_usd,
             )
-        ver = verify_solana_usdc_transfer(
+        ver = verify_solana_payment(
             rpc_client=rpc_client,
             signature=pay_sig,
             expected_recipient=settings.effective_merchant_wallet,
             expected_usdc_mint=settings.usdc_mint,
             min_usdc=price_usdc,
+            sol_price_usd=sol_price_usd,
         )
         if not ver.get("verified"):
             return False, build_x402_challenge(
@@ -143,8 +147,10 @@ def authorize_paid_access(
                 price_usdc=price_usdc,
                 description=description,
                 lang=lang,
-                error_message=str(ver.get("reason") or "Solana USDC payment verification failed."),
+                error_message=str(ver.get("reason") or "Solana USDC/SOL payment verification failed."),
+                sol_price_usd=sol_price_usd,
             )
+        currency = str(ver.get("currency") or "USDC").upper()
         claimed = store.claim_payment_signature(
             signature=pay_sig,
             kind="x402_call",
@@ -161,8 +167,15 @@ def authorize_paid_access(
                 description=description,
                 lang=lang,
                 error_message="Replay rejected: Solana payment signature was already consumed.",
+                sol_price_usd=sol_price_usd,
             )
-        return True, {"auth_mode": "x402_usdc", "amount_usdc": ver["amount_usdc"], "payer": ver["payer"]}
+        return True, {
+            "auth_mode": "x402_sol" if currency == "SOL" else "x402_usdc",
+            "currency": currency,
+            "amount_usdc": ver["amount_usdc"],
+            "amount_sol": float(ver.get("amount_sol") or 0.0),
+            "payer": ver["payer"],
+        }
 
     return False, build_x402_challenge(
         settings,
@@ -170,6 +183,7 @@ def authorize_paid_access(
         price_usdc=price_usdc,
         description=description,
         lang=lang,
+        sol_price_usd=sol_price_usd,
     )
 
 
@@ -253,6 +267,7 @@ def handle_mcp_jsonrpc(
                     endpoint="/api/pro/dossier",
                     description="Full Solana Token-2022, whale & Kyle's Lambda risk dossier",
                     lang=lang,
+                    sol_price_usd=engines.get_sol_price_usd(),
                 )
                 if not ok:
                     if notifier:
@@ -265,8 +280,16 @@ def handle_mcp_jsonrpc(
                 )
                 res["billing"] = info
                 if notifier:
-                    if info.get("auth_mode") == "x402_usdc":
-                        notifier.notify_revenue("mcp_x402", float(info.get("amount_usdc") or settings.x402_price_dossier_usdc), str(info.get("payer") or ""), f"MCP:{name} ({tok})", lang)
+                    if info.get("auth_mode") in ("x402_usdc", "x402_sol"):
+                        notifier.notify_revenue(
+                            "mcp_x402",
+                            float(info.get("amount_usdc") or settings.x402_price_dossier_usdc),
+                            str(info.get("payer") or ""),
+                            f"MCP:{name} ({tok})",
+                            lang,
+                            currency=str(info.get("currency") or "USDC"),
+                            amount_sol=float(info.get("amount_sol") or 0.0),
+                        )
                     else:
                         notifier.notify_mcp_call(name, tok, True, lang, client_ip, user_agent)
                 return {"jsonrpc": "2.0", "id": req_id, "result": {"content": [{"type": "text", "text": json.dumps(res, indent=2, ensure_ascii=False)}]}}
@@ -280,6 +303,7 @@ def handle_mcp_jsonrpc(
                     endpoint="/api/pro/rwa-arb",
                     description="24/7 Solana RWA parity arbitrage + 7-width CLMM LP range optimizer",
                     lang=lang,
+                    sol_price_usd=engines.get_sol_price_usd(),
                 )
                 if not ok:
                     if notifier:
@@ -292,8 +316,16 @@ def handle_mcp_jsonrpc(
                     lang=lang,
                 )
                 if notifier:
-                    if info.get("auth_mode") == "x402_usdc":
-                        notifier.notify_revenue("mcp_x402", float(info.get("amount_usdc") or settings.x402_price_alpha_usdc), str(info.get("payer") or ""), f"MCP:{name} ({tok})", lang)
+                    if info.get("auth_mode") in ("x402_usdc", "x402_sol"):
+                        notifier.notify_revenue(
+                            "mcp_x402",
+                            float(info.get("amount_usdc") or settings.x402_price_alpha_usdc),
+                            str(info.get("payer") or ""),
+                            f"MCP:{name} ({tok})",
+                            lang,
+                            currency=str(info.get("currency") or "USDC"),
+                            amount_sol=float(info.get("amount_sol") or 0.0),
+                        )
                     else:
                         notifier.notify_mcp_call(name, tok, True, lang, client_ip, user_agent)
                 return {"jsonrpc": "2.0", "id": req_id, "result": {"content": [{"type": "text", "text": json.dumps({"billing": info, "rwa_arbitrage": rwa, "clmm_optimizer": clmm}, indent=2, ensure_ascii=False)}]}}

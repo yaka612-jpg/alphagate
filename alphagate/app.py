@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .broadcaster import render_multilang_alert_pack
-from .config import BASE_DIR, Settings
+from .config import BASE_DIR, SOL_MINT, Settings
 from .engines import KNOWN_TOKENS, AlphaGateEngines
 from .i18n import SUPPORTED_LANGS, UI_STRINGS, get_ui_strings, resolve_lang
 from .mcp_server import MCP_TOOLS, authorize_paid_access, handle_mcp_jsonrpc
@@ -20,9 +20,10 @@ from .polyquant_bridge import PolyQuantBridge
 from .seo import render_seo_token_report_html, render_sitemap_xml
 from .solana_pay import (
     SolanaRPCClient,
+    build_unsigned_sol_checkout_tx,
     build_unsigned_usdc_checkout_tx,
     extract_api_key,
-    verify_solana_usdc_transfer,
+    verify_solana_payment,
 )
 from .store import AlphaGateStore
 from .trending_seo import harvest_trending_solana_tokens
@@ -196,6 +197,7 @@ def make_handler(app: AlphaGateApp):
                         "description": "8-Language Solana Token-2022 Risk Guard, 24/7 RWA Parity, CLMM Optimizer & PolyQuant Whale Signals",
                         "network": s.x402_network,
                         "asset": s.usdc_mint,
+                        "acceptedAssets": [s.usdc_mint, SOL_MINT],
                         "payTo": s.effective_merchant_wallet,
                         "languages": list(SUPPORTED_LANGS),
                         "endpoints": [
@@ -324,7 +326,13 @@ def make_handler(app: AlphaGateApp):
                         },
                     )
                     return
-                token_q = (qs.get("token") or ["BONK"])[0]
+                is_auto = (qs.get("auto") or ["0"])[0] == "1"
+                raw_tok = (qs.get("token") or [""])[0].strip()
+                if not raw_tok:
+                    spot = app.engines.pick_spotlight_tokens(limit=1)
+                    token_q = spot[0]["mint"] if spot else "BONK"
+                else:
+                    token_q = raw_tok
                 try:
                     res = app.engines.quick_risk_preview(token_q, lang=lang)
                     res["free_quota_remaining_today"] = remaining
@@ -336,6 +344,7 @@ def make_handler(app: AlphaGateApp):
                         self._client_ip(),
                         self.headers.get("User-Agent", ""),
                         via="Web 掃描",
+                        is_auto=is_auto,
                     )
                     self._send_json(200, res)
                 except Exception as exc:
@@ -377,6 +386,15 @@ def make_handler(app: AlphaGateApp):
                             "blink_url": f"{app.settings.public_base_url}/api/actions/swap?mint={it['mint']}&amount_usd=100&lang={lang}",
                         }
                     )
+                spotlight_raw = app.engines.pick_spotlight_tokens(limit=8)
+                spotlight_enriched = [
+                    {
+                        **it,
+                        "seo_url": f"{app.settings.public_base_url}/report/{lang}/{it['symbol']}",
+                        "blink_url": f"{app.settings.public_base_url}/api/actions/swap?mint={it['mint']}&amount_usd=100&lang={lang}",
+                    }
+                    for it in spotlight_raw
+                ]
                 self._send_json(
                     200,
                     {
@@ -384,6 +402,8 @@ def make_handler(app: AlphaGateApp):
                         "curated_tokens": curated_cnt,
                         "discovered_tokens_count": len(disc),
                         "total_indexed_seo_pages": len(SUPPORTED_LANGS) * (1 + total_tokens) + 1,
+                        "sol_price_usd": app.engines.get_sol_price_usd(),
+                        "spotlight_tokens": spotlight_enriched,
                         "tokens": enriched,
                     },
                 )
@@ -410,6 +430,7 @@ def make_handler(app: AlphaGateApp):
                     endpoint="/api/pro/dossier",
                     description="Full Solana Token-2022, whale & Kyle's Lambda risk dossier",
                     lang=lang,
+                    sol_price_usd=app.engines.get_sol_price_usd(),
                 )
                 if not ok:
                     app.notifier.notify_checkout_intent(
@@ -421,13 +442,15 @@ def make_handler(app: AlphaGateApp):
                     )
                     self._send_json(402, info, extra_headers={"X-Payment-Required": "x402"})
                     return
-                if info.get("auth_mode") == "x402_usdc":
+                if info.get("auth_mode") in ("x402_usdc", "x402_sol"):
                     app.notifier.notify_revenue(
                         "x402_call",
                         float(info.get("amount_usdc") or app.settings.x402_price_dossier_usdc),
                         str(info.get("payer") or ""),
                         f"/api/pro/dossier ({token_q})",
                         lang,
+                        currency=str(info.get("currency") or "USDC"),
+                        amount_sol=float(info.get("amount_sol") or 0.0),
                     )
                 try:
                     res = app.engines.full_trap_dossier(token_q, trade_size_usd=size_usd, lang=lang)
@@ -454,6 +477,7 @@ def make_handler(app: AlphaGateApp):
                     endpoint="/api/pro/clmm-range",
                     description="7-width CLMM optimal LP range & 7-day survival frontier",
                     lang=lang,
+                    sol_price_usd=app.engines.get_sol_price_usd(),
                 )
                 if not ok:
                     app.notifier.notify_checkout_intent(
@@ -465,13 +489,15 @@ def make_handler(app: AlphaGateApp):
                     )
                     self._send_json(402, info, extra_headers={"X-Payment-Required": "x402"})
                     return
-                if info.get("auth_mode") == "x402_usdc":
+                if info.get("auth_mode") in ("x402_usdc", "x402_sol"):
                     app.notifier.notify_revenue(
                         "x402_call",
                         float(info.get("amount_usdc") or app.settings.x402_price_alpha_usdc),
                         str(info.get("payer") or ""),
                         f"/api/pro/clmm-range ({token_q})",
                         lang,
+                        currency=str(info.get("currency") or "USDC"),
+                        amount_sol=float(info.get("amount_sol") or 0.0),
                     )
                 try:
                     res = app.engines.optimize_clmm_range(token_q, capital_usd=cap, lang=lang)
@@ -590,6 +616,7 @@ def make_handler(app: AlphaGateApp):
             if path in ("/api/pay/build-tx", "/api/actions/subscribe"):
                 plan = str(body.get("plan") or (qs.get("plan") or ["pro_monthly"])[0]).strip()
                 payer = str(body.get("payer") or body.get("account") or "").strip()
+                currency = str(body.get("currency") or (qs.get("currency") or ["USDC"])[0]).strip().upper()
                 plan_prices = {
                     "x402_dossier": app.settings.x402_price_dossier_usdc,
                     "x402_alpha": app.settings.x402_price_alpha_usdc,
@@ -598,26 +625,42 @@ def make_handler(app: AlphaGateApp):
                     "pro_monthly": app.settings.pro_monthly_usdc,
                 }
                 amount_usdc = float(plan_prices.get(plan, app.settings.credit_pack_usdc))
+                sol_price_usd = app.engines.get_sol_price_usd()
                 memo = f"AlphaGate:{plan}"
-                tx_pack = build_unsigned_usdc_checkout_tx(
-                    rpc_client=app.rpc,
-                    payer_pubkey=payer,
-                    recipient_pubkey=app.settings.effective_merchant_wallet,
-                    usdc_mint=app.settings.usdc_mint,
-                    amount_usdc=amount_usdc,
-                    memo=memo,
-                )
+                if currency == "SOL":
+                    tx_pack = build_unsigned_sol_checkout_tx(
+                        rpc_client=app.rpc,
+                        payer_pubkey=payer,
+                        recipient_pubkey=app.settings.effective_merchant_wallet,
+                        amount_usdc=amount_usdc,
+                        sol_price_usd=sol_price_usd,
+                        memo=memo,
+                    )
+                    msg_text = f"Pay {tx_pack['amount_sol']:.4f} SOL (~{amount_usdc:.2f} USDC) for AlphaGate {plan}"
+                else:
+                    tx_pack = build_unsigned_usdc_checkout_tx(
+                        rpc_client=app.rpc,
+                        payer_pubkey=payer,
+                        recipient_pubkey=app.settings.effective_merchant_wallet,
+                        usdc_mint=app.settings.usdc_mint,
+                        amount_usdc=amount_usdc,
+                        memo=memo,
+                    )
+                    tx_pack["currency"] = "USDC"
+                    tx_pack["amount_sol"] = round(amount_usdc / sol_price_usd, 6)
+                    tx_pack["sol_price_usd"] = sol_price_usd
+                    msg_text = f"Pay {amount_usdc:.2f} USDC for AlphaGate {plan}"
                 tx_pack.update(
                     {
                         "plan": plan,
                         "amount_usdc": amount_usdc,
                         "recipient": app.settings.effective_merchant_wallet,
                         "usdc_mint": app.settings.usdc_mint,
-                        "message": f"Pay {amount_usdc:.2f} USDC for AlphaGate {plan}",
+                        "message": msg_text,
                     }
                 )
                 app.notifier.notify_checkout_intent(
-                    plan,
+                    f"{plan} [{tx_pack['currency']}]",
                     amount_usdc,
                     lang,
                     self._client_ip(),
@@ -643,12 +686,13 @@ def make_handler(app: AlphaGateApp):
                 credits = app.settings.pro_monthly_credits if plan == "pro_monthly" else app.settings.credit_pack_credits
                 duration_days = 30 if plan == "pro_monthly" else None
 
-                ver = verify_solana_usdc_transfer(
+                ver = verify_solana_payment(
                     rpc_client=app.rpc,
                     signature=tx_sig,
                     expected_recipient=app.settings.effective_merchant_wallet,
                     expected_usdc_mint=app.settings.usdc_mint,
                     min_usdc=min_usdc,
+                    sol_price_usd=app.engines.get_sol_price_usd(),
                 )
                 if not ver.get("verified"):
                     self._send_json(402, {"verified": False, "error": ver.get("reason", "Payment verification failed.")})
@@ -681,8 +725,10 @@ def make_handler(app: AlphaGateApp):
                     str(ver.get("payer") or ""),
                     "/api/keys/purchase",
                     lang,
+                    currency=str(ver.get("currency") or "USDC"),
+                    amount_sol=float(ver.get("amount_sol") or 0.0),
                 )
-                self._send_json(201, {"verified": True, **issued})
+                self._send_json(201, {"verified": True, "currency": ver.get("currency", "USDC"), **issued})
                 return
 
             self._send_json(404, {"error": f"Unknown POST route: {path}"})

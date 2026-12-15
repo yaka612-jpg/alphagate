@@ -51,6 +51,32 @@ class MockRPCClient:
             "transaction": {"message": {"accountKeys": [{"pubkey": TEST_PAYER}]}},
         }
 
+    def register_sol_tx(self, sig: str, amount_sol: float, age_sec: int = 30) -> None:
+        lamports = int(round(amount_sol * 1_000_000_000))
+        self.txs[sig] = {
+            "slot": 310_000_001,
+            "blockTime": int(time.time()) - age_sec,
+            "meta": {
+                "err": None,
+                "preBalances": [10_000_000_000, 1_000_000_000, 1],
+                "postBalances": [10_000_000_000 - lamports - 5000, 1_000_000_000 + lamports, 1],
+                "preTokenBalances": [],
+                "postTokenBalances": [],
+            },
+            "transaction": {
+                "message": {
+                    "accountKeys": [
+                        {"pubkey": TEST_PAYER},
+                        {"pubkey": self.merchant},
+                        {"pubkey": "11111111111111111111111111111111"},
+                    ]
+                }
+            },
+        }
+
+    def get_latest_blockhash(self) -> str:
+        return "11111111111111111111111111111111"
+
     def call(self, method: str, params: list[Any] | None = None) -> Any:
         params = params or []
         if method == "getTransaction":
@@ -303,14 +329,25 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertEqual(headers.get("x-payment-required"), "x402")
         payload = json.loads(raw)
         self.assertEqual(payload["x402Version"], 1)
+        self.assertEqual(len(payload["accepts"]), 2)
         accept = payload["accepts"][0]
         self.assertEqual(accept["payTo"], TEST_MERCHANT)
         self.assertEqual(accept["asset"], self.settings.usdc_mint)
-        self.assertEqual(accept["maxAmountRequired"], "500000")  # 0.50 USDC
+        self.assertEqual(accept["maxAmountRequired"], "1000000")  # 1.00 USDC
+        sol_accept = payload["accepts"][1]
+        self.assertEqual(sol_accept["payTo"], TEST_MERCHANT)
+        self.assertEqual(sol_accept["extra"]["symbol"], "SOL")
+        self.assertGreater(int(sol_accept["maxAmountRequired"]), 1_000_000)
 
     def test_05_x402_payment_unlocks_and_blocks_replay(self) -> None:
+        # Old 0.50 USDC underpayment must be rejected now that price is 1.00 USDC
+        under_sig = "5x402Underpaid050Signature00000000000000000000000000000000000000"
+        self.rpc.register_usdc_tx(under_sig, 0.50)
+        st_u, _, _ = self._req(f"/api/pro/dossier?token={TRAP_MINT}", headers={"X-Payment-Signature": under_sig})
+        self.assertEqual(st_u, 402)
+
         sig = "5x402ValidSolanaSignature11111111111111111111111111111111111111111"
-        self.rpc.register_usdc_tx(sig, 0.50)
+        self.rpc.register_usdc_tx(sig, 1.00)
 
         # First call succeeds via X-Payment-Signature
         st1, _, raw1 = self._req(f"/api/pro/dossier?token={TRAP_MINT}&lang=zh-TW", headers={"X-Payment-Signature": sig})
@@ -324,6 +361,17 @@ class AlphaGateTestSuite(unittest.TestCase):
         st2, _, raw2 = self._req(f"/api/pro/dossier?token={TRAP_MINT}", headers={"X-Payment-Signature": sig})
         self.assertEqual(st2, 402)
         self.assertIn("Replay rejected", json.loads(raw2)["error"])
+
+        # Direct native SOL payment (~0.0052 SOL at $195/SOL >= 1.00 USDC) also unlocks & blocks replay!
+        sol_sig = "5x402NativeSolSignature99999999999999999999999999999999999999999"
+        self.rpc.register_sol_tx(sol_sig, 0.0052)
+        st_s1, _, raw_s1 = self._req(f"/api/pro/dossier?token={TRAP_MINT}&lang=zh-TW", headers={"X-Payment-Signature": sol_sig})
+        self.assertEqual(st_s1, 200)
+        d_sol = json.loads(raw_s1)
+        self.assertEqual(d_sol["billing"]["auth_mode"], "x402_sol")
+        self.assertEqual(d_sol["billing"]["currency"], "SOL")
+        st_s2, _, _ = self._req(f"/api/pro/dossier?token={TRAP_MINT}", headers={"X-Payment-Signature": sol_sig})
+        self.assertEqual(st_s2, 402)
 
     def test_06_x402_base64_header_and_free_rwa(self) -> None:
         # All 9 RWA stock spreads are now 100% FREE
@@ -417,9 +465,9 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertTrue(res_p["isError"])
         self.assertIn("x402Version", res_p["content"][0]["text"])
 
-        # Paid tool with valid 0.50 USDC payment_signature succeeds
+        # Paid tool with valid 1.00 USDC payment_signature succeeds
         sig = "5McpPaidSig555555555555555555555555555555555555555555555555555555"
-        self.rpc.register_usdc_tx(sig, 0.50)
+        self.rpc.register_usdc_tx(sig, 1.00)
         st_ok, _, raw_ok = self._req(
             "/mcp",
             method="POST",
@@ -427,6 +475,17 @@ class AlphaGateTestSuite(unittest.TestCase):
         )
         self.assertEqual(st_ok, 200)
         self.assertFalse(json.loads(raw_ok)["result"].get("isError", False))
+
+        # Paid tool with direct native SOL payment_signature also succeeds
+        sol_sig = "5McpPaidSolSig77777777777777777777777777777777777777777777777777"
+        self.rpc.register_sol_tx(sol_sig, 0.0052)
+        st_ok2, _, raw_ok2 = self._req(
+            "/mcp",
+            method="POST",
+            body={"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "alphagate_full_trap_dossier", "arguments": {"token": "BONK", "payment_signature": sol_sig, "lang": "zh-TW"}}},
+        )
+        self.assertEqual(st_ok2, 200)
+        self.assertFalse(json.loads(raw_ok2)["result"].get("isError", False))
 
     def test_10_seo_pages_sitemap_x402_manifest_and_blinks(self) -> None:
         st_ko, _, raw_ko = self._req("/report/ko/BONK")
@@ -458,7 +517,7 @@ class AlphaGateTestSuite(unittest.TestCase):
 
     def test_11_micropay_build_tx_all_plans(self) -> None:
         expected = {
-            "x402_dossier": 0.50,
+            "x402_dossier": 1.00,
             "x402_alpha": 0.03,
             "x402_polyquant": 0.05,
             "credit_pack": 10.0,
@@ -470,6 +529,25 @@ class AlphaGateTestSuite(unittest.TestCase):
             data = json.loads(raw)
             self.assertAlmostEqual(data["amount_usdc"], price, places=4)
             self.assertEqual(data["recipient"], TEST_MERCHANT)
+
+        # Native SOL unsigned SystemProgram.transfer tx builder
+        st_sol, _, raw_sol = self._req(
+            "/api/pay/build-tx",
+            method="POST",
+            body={"plan": "x402_dossier", "currency": "SOL", "payer": TEST_PAYER},
+        )
+        self.assertEqual(st_sol, 200)
+        sol_data = json.loads(raw_sol)
+        self.assertEqual(sol_data["currency"], "SOL")
+        self.assertEqual(sol_data["mode"], "unsigned_sol_tx")
+        self.assertGreater(sol_data["amount_sol"], 0.001)
+        self.assertGreater(sol_data["lamports"], 1_000_000)
+        tx_bytes = base64.b64decode(sol_data["transaction"])
+        # 1 signature (1 + 64 bytes) + legacy header [1, 0, 2] (payer, dst, sys, memo)
+        self.assertEqual(tx_bytes[0], 1)
+        self.assertEqual(tx_bytes[65:68], bytes([1, 0, 2]))
+        self.assertIn("solana:", sol_data["solana_pay_uri"])
+        self.assertNotIn("spl-token", sol_data["solana_pay_uri"])
 
     def test_12_trending_seo_harvester_expands_sitemap_and_reports(self) -> None:
         from alphagate.trending_seo import harvest_trending_solana_tokens
@@ -511,6 +589,9 @@ class AlphaGateTestSuite(unittest.TestCase):
         tr = json.loads(raw_tr)
         self.assertGreaterEqual(tr["discovered_tokens_count"], 1)
         self.assertGreater(tr["total_indexed_seo_pages"], 150)
+        # Spotlight #1 must prioritize harvested new coin (MOODENG), not old BONK
+        self.assertEqual(tr["spotlight_tokens"][0]["symbol"], "MOODENG")
+        self.assertTrue(tr["spotlight_tokens"][0]["is_new_pool"])
 
     def test_13_owner_telegram_notifier_filters_bots_and_alerts_real_usage(self) -> None:
         from alphagate.notifier import OwnerTelegramNotifier
@@ -525,14 +606,16 @@ class AlphaGateTestSuite(unittest.TestCase):
         self._req("/mcp", method="POST", body={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, headers={"X-Forwarded-For": "198.51.100.42"})
         self.assertEqual(len(sent_msgs), 0)
 
-        # 2. Real external user scanning NVDAx -> triggers 1 alert; repeat within cooldown -> no spam!
+        # 2. Passive homepage auto-load (auto=1) -> 訪客入站; active user scan -> 真人查幣 (cooldown deduped)
         user_hdr = {"X-Forwarded-For": "198.51.100.42", "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X)"}
+        self._req("/api/free/quick-audit?token=BONK&lang=zh-TW&auto=1", headers=user_hdr)
         self._req("/api/free/quick-audit?token=NVDAx&lang=zh-TW", headers=user_hdr)
         self._req("/api/free/quick-audit?token=NVDAx&lang=zh-TW", headers=user_hdr)
-        self.assertEqual(len(sent_msgs), 1)
-        self.assertIn("有人用緊", sent_msgs[0])
+        self.assertEqual(len(sent_msgs), 2)
+        self.assertIn("訪客入站", sent_msgs[0])
+        self.assertIn("真人查幣", sent_msgs[1])
 
-        # 3. Real AI Agent MCP tools/call + Swap + x402 0.50 USDC revenue -> all notify cleanly
+        # 3. Real AI Agent MCP tools/call + Swap + x402 1.00 USDC + native SOL revenue -> all notify cleanly
         self._req(
             "/mcp",
             method="POST",
@@ -541,14 +624,18 @@ class AlphaGateTestSuite(unittest.TestCase):
         )
         self._req("/api/swap/build", method="POST", body={"output_token": "SOL", "amount_usd": 200}, headers=user_hdr)
         sig = "5NotifyRevSig666666666666666666666666666666666666666666666666666"
-        self.rpc.register_usdc_tx(sig, 0.50)
+        self.rpc.register_usdc_tx(sig, 1.00)
         self._req("/api/pro/dossier?token=BONK&lang=ko", headers={**user_hdr, "X-Payment-Signature": sig})
+        sol_sig = "5NotifySolRevSig888888888888888888888888888888888888888888888888"
+        self.rpc.register_sol_tx(sol_sig, 0.0055)
+        self._req("/api/pro/dossier?token=BONK&lang=zh-TW", headers={**user_hdr, "X-Payment-Signature": sol_sig})
 
         joined = "\n".join(sent_msgs)
         self.assertIn("MCP 呼叫", joined)
         self.assertIn("Swap 報價", joined)
         self.assertIn("真錢入帳", joined)
-        self.assertIn("+0.50 USDC", joined)
+        self.assertIn("+1.00 USDC", joined)
+        self.assertIn("+0.0055 SOL", joined)
 
 
 if __name__ == "__main__":

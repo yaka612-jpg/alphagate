@@ -147,6 +147,69 @@ def build_unsigned_spl_transfer_tx(
     return base64.b64encode(raw_tx).decode("ascii")
 
 
+def build_unsigned_sol_transfer_tx(
+    payer_pubkey: str,
+    recipient_pubkey: str,
+    lamports: int,
+    recent_blockhash: str,
+    memo: str = "",
+) -> str:
+    """Build a base64-encoded unsigned native SOL SystemProgram.transfer (+ optional Memo) legacy tx."""
+    if lamports <= 0:
+        raise ValueError("lamports must be positive")
+    payer_b = b58decode(payer_pubkey.strip())
+    dst_b = b58decode(recipient_pubkey.strip())
+    sys_b = b58decode(SYSTEM_PROGRAM_ID)
+    memo_b = b58decode(MEMO_PROGRAM_ID)
+    bh_b = b58decode(recent_blockhash.strip())
+    for item in (payer_b, dst_b, sys_b, memo_b, bh_b):
+        if len(item) != 32:
+            raise ValueError("All Solana pubkeys and blockhash must decode to 32 bytes")
+    if dst_b == sys_b:
+        raise ValueError("Recipient cannot be the System Program")
+
+    has_memo = bool(memo)
+    if payer_b == dst_b:
+        accounts = [payer_b, sys_b] + ([memo_b] if has_memo else [])
+        payer_i, dst_i, sys_i, memo_i = 0, 0, 1, 2
+    else:
+        accounts = [payer_b, dst_b, sys_b] + ([memo_b] if has_memo else [])
+        payer_i, dst_i, sys_i, memo_i = 0, 1, 2, 3
+
+    # SystemInstruction::Transfer = enum index 2 (u32 LE) + lamports (u64 LE)
+    data = struct.pack("<IQ", 2, int(lamports))
+    ix_transfer = (
+        bytes([sys_i])
+        + encode_compact_u16(2)
+        + bytes([payer_i, dst_i])
+        + encode_compact_u16(len(data))
+        + data
+    )
+    instructions = [ix_transfer]
+    if has_memo:
+        memo_bytes = memo.encode("utf-8")[:256]
+        ix_memo = (
+            bytes([memo_i])
+            + encode_compact_u16(1)
+            + bytes([payer_i])
+            + encode_compact_u16(len(memo_bytes))
+            + memo_bytes
+        )
+        instructions.append(ix_memo)
+
+    header = bytes([1, 0, 2 if has_memo else 1])
+    message = (
+        header
+        + encode_compact_u16(len(accounts))
+        + b"".join(accounts)
+        + bh_b
+        + encode_compact_u16(len(instructions))
+        + b"".join(instructions)
+    )
+    raw_tx = encode_compact_u16(1) + (b"\x00" * 64) + message
+    return base64.b64encode(raw_tx).decode("ascii")
+
+
 class SolanaRPCClient:
     """Minimal JSON-RPC 2.0 client for Solana Mainnet/Devnet."""
 
@@ -256,12 +319,35 @@ def build_x402_challenge(
     price_usdc: float,
     description: str,
     lang: str = "en",
-    error_message: str = "Payment Required: Send Solana USDC via x402 or provide an AlphaGate API Key.",
+    error_message: str | None = None,
+    sol_price_usd: float = 195.0,
 ) -> dict[str, Any]:
     raw_amount = int(round(float(price_usdc) * 1_000_000))
+    safe_sol_price = max(20.0, min(5000.0, float(sol_price_usd or 195.0)))
+    amount_sol = round(float(price_usdc) / safe_sol_price, 6)
+    lamports = max(10_000, int(round((float(price_usdc) / safe_sol_price) * 1_000_000_000)))
+    err_msg = error_message or (
+        f"Payment Required: Send {float(price_usdc):.2f} USDC or ~{amount_sol:.4f} native SOL "
+        "on Solana via x402, or provide an AlphaGate API Key."
+    )
+    shared_plans = {
+        "creditPack": {
+            "plan": "credit_pack",
+            "usdc": settings.credit_pack_usdc,
+            "credits": settings.credit_pack_credits,
+            "endpoint": f"{settings.public_base_url}/api/keys/purchase",
+        },
+        "proMonthly": {
+            "plan": "pro_monthly",
+            "usdc": settings.pro_monthly_usdc,
+            "credits": settings.pro_monthly_credits,
+            "durationDays": 30,
+            "endpoint": f"{settings.public_base_url}/api/keys/purchase",
+        },
+    }
     return {
         "x402Version": 1,
-        "error": error_message,
+        "error": err_msg,
         "lang": lang,
         "accepts": [
             {
@@ -278,22 +364,31 @@ def build_x402_challenge(
                     "symbol": "USDC",
                     "decimals": 6,
                     "priceUsdc": round(float(price_usdc), 4),
+                    "solEquivalent": amount_sol,
+                    "refSolUsd": round(safe_sol_price, 2),
                     "liveWalletConfigured": settings.live_wallet_configured,
-                    "creditPack": {
-                        "plan": "credit_pack",
-                        "usdc": settings.credit_pack_usdc,
-                        "credits": settings.credit_pack_credits,
-                        "endpoint": f"{settings.public_base_url}/api/keys/purchase",
-                    },
-                    "proMonthly": {
-                        "plan": "pro_monthly",
-                        "usdc": settings.pro_monthly_usdc,
-                        "credits": settings.pro_monthly_credits,
-                        "durationDays": 30,
-                        "endpoint": f"{settings.public_base_url}/api/keys/purchase",
-                    },
+                    **shared_plans,
                 },
-            }
+            },
+            {
+                "scheme": "exact",
+                "network": settings.x402_network,
+                "maxAmountRequired": str(lamports),
+                "resource": f"{settings.public_base_url}{resource_path}",
+                "description": f"{description} (Direct Native SOL)",
+                "mimeType": "application/json",
+                "payTo": settings.effective_merchant_wallet,
+                "maxTimeoutSeconds": 120,
+                "asset": SOL_MINT,
+                "extra": {
+                    "symbol": "SOL",
+                    "decimals": 9,
+                    "priceSol": amount_sol,
+                    "priceUsdc": round(float(price_usdc), 4),
+                    "refSolUsd": round(safe_sol_price, 2),
+                    "liveWalletConfigured": settings.live_wallet_configured,
+                },
+            },
         ],
     }
 
@@ -354,15 +449,16 @@ def extract_api_key(
     return None
 
 
-def verify_solana_usdc_transfer(
+def verify_solana_payment(
     rpc_client: SolanaRPCClient,
     signature: str,
     expected_recipient: str,
     expected_usdc_mint: str,
     min_usdc: float,
+    sol_price_usd: float = 195.0,
     max_age_sec: int = 86400,
 ) -> dict[str, Any]:
-    """Verify a confirmed Solana USDC transfer to expected_recipient >= min_usdc."""
+    """Verify a confirmed Solana USDC OR native SOL transfer to expected_recipient >= min_usdc."""
     sig = signature.strip()
     if not sig or len(sig) < 32:
         return {"verified": False, "reason": "Malformed Solana transaction signature."}
@@ -387,6 +483,12 @@ def verify_solana_usdc_transfer(
         if time.time() - float(block_time) > max_age_sec:
             return {"verified": False, "reason": "Transaction is older than allowed freshness window (24h)."}
 
+    message = (tx.get("transaction") or {}).get("message") or {}
+    account_keys = message.get("accountKeys") or []
+    first_key = account_keys[0] if account_keys else ""
+    payer = first_key.get("pubkey", "") if isinstance(first_key, dict) else str(first_key)
+
+    # 1. Check SPL USDC balance increase for expected_recipient
     pre_map: dict[int, int] = {}
     for item in meta.get("preTokenBalances") or []:
         if item.get("mint") == expected_usdc_mint and item.get("owner") == expected_recipient:
@@ -400,25 +502,111 @@ def verify_solana_usdc_transfer(
             delta_raw += max(0, post_amt - pre_map.get(int(item["accountIndex"]), 0))
 
     min_raw = int(round(float(min_usdc) * 1_000_000))
-    if delta_raw < min_raw:
+    if delta_raw >= min_raw:
         return {
-            "verified": False,
-            "reason": f"Received {delta_raw / 1e6:.4f} USDC, required at least {min_usdc:.4f} USDC.",
+            "verified": True,
+            "currency": "USDC",
+            "signature": sig,
+            "amount_usdc": round(delta_raw / 1e6, 6),
+            "amount_sol": 0.0,
+            "payer": payer,
+            "slot": tx.get("slot"),
+            "block_time": block_time,
         }
 
-    message = (tx.get("transaction") or {}).get("message") or {}
-    account_keys = message.get("accountKeys") or []
-    first_key = account_keys[0] if account_keys else ""
-    payer = first_key.get("pubkey", "") if isinstance(first_key, dict) else str(first_key)
+    # 2. Check native SOL lamport balance increase for expected_recipient (5% quote slippage tolerance)
+    safe_sol_price = max(20.0, min(5000.0, float(sol_price_usd or 195.0)))
+    required_sol = float(min_usdc) / safe_sol_price
+    min_lamports = max(10_000, int(round(required_sol * 0.95 * 1_000_000_000)))
+    pre_bals = meta.get("preBalances") or []
+    post_bals = meta.get("postBalances") or []
+    delta_lamports = 0
+    for idx, key_item in enumerate(account_keys):
+        pk = key_item.get("pubkey", "") if isinstance(key_item, dict) else str(key_item)
+        if pk == expected_recipient and idx < len(pre_bals) and idx < len(post_bals):
+            delta_lamports += max(0, int(post_bals[idx]) - int(pre_bals[idx]))
+
+    if delta_lamports >= min_lamports:
+        received_sol = delta_lamports / 1e9
+        return {
+            "verified": True,
+            "currency": "SOL",
+            "signature": sig,
+            "amount_sol": round(received_sol, 6),
+            "amount_usdc": round(received_sol * safe_sol_price, 4),
+            "payer": payer,
+            "slot": tx.get("slot"),
+            "block_time": block_time,
+        }
 
     return {
-        "verified": True,
-        "signature": sig,
-        "amount_usdc": round(delta_raw / 1e6, 6),
-        "payer": payer,
-        "slot": tx.get("slot"),
-        "block_time": block_time,
+        "verified": False,
+        "reason": (
+            f"Received {delta_raw / 1e6:.4f} USDC and {delta_lamports / 1e9:.6f} SOL; "
+            f"required at least {float(min_usdc):.2f} USDC or ~{required_sol:.4f} SOL."
+        ),
     }
+
+
+def verify_solana_usdc_transfer(
+    rpc_client: SolanaRPCClient,
+    signature: str,
+    expected_recipient: str,
+    expected_usdc_mint: str,
+    min_usdc: float,
+    max_age_sec: int = 86400,
+) -> dict[str, Any]:
+    """Backward-compatible wrapper verifying a confirmed Solana USDC or SOL transfer."""
+    return verify_solana_payment(
+        rpc_client=rpc_client,
+        signature=signature,
+        expected_recipient=expected_recipient,
+        expected_usdc_mint=expected_usdc_mint,
+        min_usdc=min_usdc,
+        max_age_sec=max_age_sec,
+    )
+
+
+def build_unsigned_sol_checkout_tx(
+    rpc_client: SolanaRPCClient,
+    payer_pubkey: str,
+    recipient_pubkey: str,
+    amount_usdc: float,
+    sol_price_usd: float,
+    memo: str,
+) -> dict[str, Any]:
+    """Build unsigned native SOL SystemProgram.transfer tx for Phantom/Blink or Solana Pay URI."""
+    safe_sol_price = max(20.0, min(5000.0, float(sol_price_usd or 195.0)))
+    amount_sol = round(float(amount_usdc) / safe_sol_price, 6)
+    lamports = max(10_000, int(round((float(amount_usdc) / safe_sol_price) * 1_000_000_000)))
+    solana_pay_uri = (
+        f"solana:{recipient_pubkey}?amount={amount_sol:.6f}&memo={urllib.parse.quote(memo)}"
+    )
+    base_info = {
+        "currency": "SOL",
+        "amount_sol": amount_sol,
+        "lamports": lamports,
+        "sol_price_usd": round(safe_sol_price, 2),
+        "solana_pay_uri": solana_pay_uri,
+    }
+    if not is_valid_solana_address(payer_pubkey) or not is_valid_solana_address(recipient_pubkey):
+        return {"transaction": None, "mode": "uri_only", **base_info}
+
+    try:
+        bh = rpc_client.get_latest_blockhash()
+        if bh:
+            tx_b64 = build_unsigned_sol_transfer_tx(
+                payer_pubkey=payer_pubkey,
+                recipient_pubkey=recipient_pubkey,
+                lamports=lamports,
+                recent_blockhash=bh,
+                memo=memo,
+            )
+            return {"transaction": tx_b64, "mode": "unsigned_sol_tx", **base_info}
+    except Exception:
+        pass
+
+    return {"transaction": None, "mode": "uri_fallback", **base_info}
 
 
 def build_unsigned_usdc_checkout_tx(

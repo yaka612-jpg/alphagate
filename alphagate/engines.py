@@ -108,6 +108,67 @@ class AlphaGateEngines:
             return q, q[:6], {"symbol": q[:6], "name": f"Solana Token {q[:6]}", "mint": q, "ref_price": 0.0, "tvl": 0.0}
         raise ValueError(f"Unknown token symbol or invalid Solana mint address: {token_query}")
 
+    def get_sol_price_usd(self) -> float:
+        """Return cached live SOL/USD price clamped to a safe sanity band."""
+        try:
+            snap = self._fetch_pool_snapshot(SOL_MINT, KNOWN_TOKENS["SOL"])
+            price = _safe_float(snap.get("price_usd"), KNOWN_TOKENS["SOL"]["ref_price"])
+        except Exception:
+            price = KNOWN_TOKENS["SOL"]["ref_price"]
+        return round(max(20.0, min(5000.0, price if price > 0 else 195.0)), 2)
+
+    def pick_spotlight_tokens(self, limit: int = 8) -> list[dict[str, Any]]:
+        """Rank freshest high-turnover new Solana coins (excluding old blue-chips) for homepage entry."""
+        known_mints = {v["mint"] for v in KNOWN_TOKENS.values()}
+        known_syms = {k.upper() for k in KNOWN_TOKENS.keys()}
+        discovered = self.store.list_discovered_tokens(limit=120)
+
+        fresh: list[dict[str, Any]] = []
+        seen_mints: set[str] = set()
+        for item in discovered:
+            mint = str(item.get("mint") or "").strip()
+            sym = str(item.get("symbol") or "").strip()
+            if not mint or not sym or mint in seen_mints:
+                continue
+            if mint in known_mints or sym.upper() in known_syms:
+                continue
+            tvl = _safe_float(item.get("tvl_usd"))
+            vol = _safe_float(item.get("volume_24h_usd"))
+            if tvl < 3000.0:
+                continue
+            seen_mints.add(mint)
+            # Prioritize high-turnover new/trending pools where safety checks matter most
+            heat = vol + (vol / max(tvl, 15_000.0)) * 25_000.0
+            fresh.append({**item, "is_new_pool": True, "_heat": heat})
+
+        fresh.sort(key=lambda x: (x["_heat"], x.get("updated_at", 0.0)), reverse=True)
+        selected: list[dict[str, Any]] = []
+        for it in fresh[: max(1, int(limit))]:
+            clean = dict(it)
+            clean.pop("_heat", None)
+            selected.append(clean)
+
+        if len(selected) < limit:
+            for sym_key in ("WIF", "BOME", "BONK", "NVDAx", "TSLAx", "JUP", "SOL"):
+                meta = KNOWN_TOKENS.get(sym_key.upper())
+                if not meta or meta["mint"] in seen_mints:
+                    continue
+                seen_mints.add(meta["mint"])
+                selected.append(
+                    {
+                        "mint": meta["mint"],
+                        "symbol": meta["symbol"],
+                        "name": meta["name"],
+                        "price_usd": meta["ref_price"],
+                        "tvl_usd": meta["tvl"],
+                        "volume_24h_usd": round(meta["tvl"] * 0.45, 2),
+                        "is_new_pool": False,
+                    }
+                )
+                if len(selected) >= limit:
+                    break
+        return selected
+
     def _fetch_pool_snapshot(self, mint: str, meta: dict[str, Any]) -> dict[str, Any]:
         cache_key = f"pool:{mint}"
         cached = self.store.cache_get(cache_key)
@@ -374,6 +435,7 @@ class AlphaGateEngines:
             "swap_guard": core["swap_guard"],
             "hidden_flags_count": hidden_count,
             "unlock_x402_price_usdc": self.settings.x402_price_dossier_usdc,
+            "unlock_x402_price_sol": round(self.settings.x402_price_dossier_usdc / self.get_sol_price_usd(), 6),
             "unlock_endpoint": f"/api/pro/dossier?token={core['mint']}&lang={norm_lang}",
             "seo_report_url": f"{self.settings.public_base_url}/report/{norm_lang}/{core['symbol']}",
             "monetized_swap": monetized_swap,
