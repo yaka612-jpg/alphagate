@@ -129,17 +129,20 @@ def format_x_spotlight_post(rep: dict[str, Any], base_url: str) -> str:
 
     def _render(display_sym: str, spaced: bool = True) -> str:
         sep = "\n\n" if spaced else "\n"
-        # No HTTP URLs or domain strings so X bills the plain-text rate (~$0.02 vs $0.20 link tax)
+        # Strictly zero HTTP URLs or domain strings so X bills the plain-text rate (~$0.02 vs $0.20 link tax)
         return (
-            f"{emoji} ${display_sym} · Solana Audit {score}/100\n"
-            f"TVL {tvl_s} | Vol {vol_s} | Top10 {whales:.0f}%\n"
+            f"{emoji} ${display_sym} · Solana Audit Score {score}/100"
+            f"{sep}"
+            f"TVL {tvl_s} | Vol {vol_s}\n"
             f"Mint {mint_ok} | Freeze {freeze_ok} | Slip {slip_pct:.1f}%"
             f"{sep}"
-            f"EN: {en_note} | Free check in bio 👆\n"
-            f"繁: {zh_note} | 免費體檢見主頁\n"
-            f"KR: {ko_note} | 프로필 무료스캔"
+            f"EN: {en_note}\n"
+            f"繁: {zh_note}\n"
+            f"KR: {ko_note}"
             f"{sep}"
             f"CA: {mint}"
+            f"{sep}"
+            f"More detail in WebSite/Telegram Channel"
         )
 
     text = _render(sym, spaced=True)

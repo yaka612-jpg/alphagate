@@ -851,10 +851,12 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertEqual(len(x_posts), 1)
         self.assertLessEqual(len(x_posts[0]), 280)
         self.assertIn("$RUGX", x_posts[0])
+        self.assertIn("Solana Audit Score", x_posts[0])
         self.assertIn(f"CA: {TRAP_MINT}", x_posts[0])
         self.assertIn("EN:", x_posts[0])
         self.assertIn("繁:", x_posts[0])
         self.assertIn("KR:", x_posts[0])
+        self.assertIn("More detail in WebSite/Telegram Channel", x_posts[0])
         self.assertNotIn("http", x_posts[0])
         self.assertNotIn("alphagate402.xyz", x_posts[0])
 
