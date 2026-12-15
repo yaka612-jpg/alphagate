@@ -1,0 +1,298 @@
+"""Public Paste-to-Check Solana Safety Telegram Bot (Zero-Polling HTTPS Webhook).
+
+Strictly isolated from owner's private PolyQuant bot (@Brido341_bot).
+Users DM or add this public bot to any Solana group, paste any Mint address or Pump.fun/DexScreener URL,
+and instantly receive the full 6-point safety report + 1-click Buy/Sell web buttons.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import re
+import ssl
+import urllib.parse
+import urllib.request
+from typing import Any, Callable
+
+from .config import Settings
+from .engines import AlphaGateEngines
+from .i18n import UI_STRINGS, get_ui_strings, resolve_lang
+from .solana_pay import is_valid_solana_address
+
+SOLANA_MINT_RE = re.compile(r"(?<![1-9A-HJ-NP-Za-km-z])([1-9A-HJ-NP-Za-km-z]{32,44})(?![1-9A-HJ-NP-Za-km-z])")
+SIMPLE_SYM_RE = re.compile(r"^\$?([A-Za-z0-9._-]{2,16})$")
+
+
+def _ssl_context() -> ssl.SSLContext:
+    for candidate in ("/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt"):
+        if os.path.exists(candidate):
+            return ssl.create_default_context(cafile=candidate)
+    return ssl.create_default_context()
+
+
+def _fmt_usd(val: float) -> str:
+    n = float(val or 0.0)
+    if n >= 1_000_000:
+        return f"${n / 1_000_000:.2f}M"
+    if n >= 1_000:
+        return f"${n / 1_000:.1f}K"
+    return f"${n:,.2f}"
+
+
+def extract_solana_mint_from_text(text: str) -> str | None:
+    """Find first valid Solana Mint address anywhere in text (including pump.fun/dexscreener URLs)."""
+    for match in SOLANA_MINT_RE.finditer(text or ""):
+        cand = match.group(1)
+        if is_valid_solana_address(cand):
+            return cand
+    return None
+
+
+def format_tg_report_card(rep: dict[str, Any], lang: str, base_url: str) -> tuple[str, dict[str, Any]]:
+    """Build concise Telegram safety report card + inline Buy/Sell & verification buttons."""
+    norm = resolve_lang(query_lang=lang)
+    ui = get_ui_strings(norm)
+    guard = str(rep.get("swap_guard") or "WARN")
+    emoji = "🟢" if guard == "ALLOW" else ("⚠️" if guard == "WARN" else "🚨")
+    verdict = ui["verdict"].get(guard, guard)
+    sym = str(rep.get("symbol") or "TOKEN")
+    name = str(rep.get("name") or sym)
+    mint = str(rep.get("mint") or "")
+    score = int(rep.get("safety_score") or 0)
+    mint_st = ui["status_active"] if rep.get("mint_authority") else ui["status_revoked"]
+    freeze_st = ui["status_active"] if rep.get("freeze_authority") else ui["status_revoked"]
+    slip_pct = float(rep.get("est_exit_slippage_bps") or 0.0) / 100.0
+    flags = list(rep.get("localized_flags") or [])
+
+    lines = [
+        f"{emoji} ${sym} ({name}) — {score}/100 [{verdict}]",
+        f"CA: {mint}",
+        "",
+        f"• {ui['chk_program']}: {rep.get('token_program') or 'spl-token'}",
+        f"• {ui['chk_mint_auth']} / {ui['chk_freeze_auth']}: {mint_st} / {freeze_st}",
+        f"• {ui['chk_whales']}: {float(rep.get('top10_whales_pct') or 0.0):.1f}%",
+        f"• {ui['lbl_liquidity']} / {ui['lbl_vol24']}: {_fmt_usd(rep.get('tvl_usd', 0))} / {_fmt_usd(rep.get('volume_24h_usd', 0))}",
+        f"• {ui['chk_slippage']}: {slip_pct:.2f}%",
+    ]
+    if flags:
+        lines.append("")
+        for fl in flags[:3]:
+            lines.append(f"⚠️ {fl}")
+    else:
+        lines.append("")
+        lines.append(ui["no_traps_msg"])
+
+    base = base_url.rstrip("/")
+    term_url = f"{base}/{norm}?token={urllib.parse.quote(mint or sym)}"
+    buy_lbl = ui["tab_buy_tpl"].format(symbol=sym)
+    sell_lbl = ui["tab_sell_tpl"]
+    row1 = (
+        [{"text": sell_lbl, "url": term_url}]
+        if guard == "BLOCK"
+        else [{"text": buy_lbl, "url": term_url}, {"text": sell_lbl, "url": term_url}]
+    )
+    markup = {
+        "inline_keyboard": [
+            row1,
+            [
+                {"text": "📊 DexScreener", "url": f"https://dexscreener.com/solana/{mint}"},
+                {"text": "🔎 Solscan", "url": f"https://solscan.io/token/{mint}"},
+            ],
+        ]
+    }
+    return "\n".join(lines), markup
+
+
+class PublicTelegramCheckBot:
+    """Webhook-driven public Solana risk checker bot (0 polling threads)."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        engines: AlphaGateEngines,
+        notifier: Any = None,
+        sender_fn: Callable[[Any, str, dict[str, Any] | None], bool] | None = None,
+    ) -> None:
+        self.settings = settings
+        self.engines = engines
+        self.notifier = notifier
+        self._sender_fn = sender_fn
+        self._ctx = _ssl_context()
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.settings.public_tg_bot_token or self._sender_fn)
+
+    @property
+    def webhook_secret(self) -> str:
+        if self.settings.public_tg_webhook_secret:
+            return self.settings.public_tg_webhook_secret.strip()
+        if self.settings.public_tg_bot_token:
+            return hashlib.sha256((self.settings.public_tg_bot_token + ":ag_wh").encode("utf-8")).hexdigest()[:32]
+        return ""
+
+    def verify_secret(self, header_secret: str) -> bool:
+        expected = self.webhook_secret
+        if not expected:
+            return True
+        return hmac.compare_digest(expected, (header_secret or "").strip())
+
+    def _api_call(self, method: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+        token = self.settings.public_tg_bot_token
+        if not token:
+            return None
+        url = f"https://api.telegram.org/bot{token}/{method}"
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=8, context=self._ctx) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            return None
+
+    def register_webhook(self) -> bool:
+        if not self.settings.public_tg_bot_token or not self.settings.public_base_url.startswith("https://"):
+            return False
+        wh_url = f"{self.settings.public_base_url.rstrip('/')}/api/tg/public-webhook"
+        res = self._api_call(
+            "setWebhook",
+            {
+                "url": wh_url,
+                "secret_token": self.webhook_secret,
+                "allowed_updates": ["message"],
+                "drop_pending_updates": False,
+            },
+        )
+        self._api_call(
+            "setMyCommands",
+            {
+                "commands": [
+                    {"command": "start", "description": "Free Solana Safety Check & Safe Swap"},
+                    {"command": "trending", "description": "Top 5 hot new Solana coins right now"},
+                    {"command": "check", "description": "Check a token symbol or Mint address"},
+                ]
+            },
+        )
+        return bool(res and res.get("ok"))
+
+    def send_message(
+        self,
+        chat_id: Any,
+        text: str,
+        reply_markup: dict[str, Any] | None = None,
+        reply_to_message_id: int | None = None,
+    ) -> bool:
+        if self._sender_fn is not None:
+            return bool(self._sender_fn(chat_id, text, reply_markup))
+        payload: dict[str, Any] = {
+            "chat_id": chat_id,
+            "text": text,
+            "disable_web_page_preview": True,
+        }
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
+        if reply_to_message_id:
+            payload["reply_to_message_id"] = int(reply_to_message_id)
+        res = self._api_call("sendMessage", payload)
+        return bool(res and res.get("ok"))
+
+    def handle_update(self, update: dict[str, Any]) -> dict[str, Any]:
+        msg = update.get("message") or {}
+        if not isinstance(msg, dict):
+            return {"handled": False, "reason": "no_message"}
+        chat = msg.get("chat") or {}
+        chat_id = chat.get("id")
+        if chat_id is None:
+            return {"handled": False, "reason": "no_chat_id"}
+        chat_type = str(chat.get("type") or "private")
+        msg_id = msg.get("message_id")
+        text = str(msg.get("text") or msg.get("caption") or "").strip()
+        if not text:
+            return {"handled": False, "reason": "empty_text"}
+
+        from_u = msg.get("from") or {}
+        lang = resolve_lang(accept_language=str(from_u.get("language_code") or "en"))
+        base = self.settings.public_base_url.rstrip("/")
+
+        low = text.lower()
+        cmd = low.split()[0].split("@")[0] if low.startswith("/") else ""
+
+        if cmd in ("/start", "/help"):
+            ui = get_ui_strings(lang)
+            spots = self.engines.pick_spotlight_tokens(limit=3)
+            hot_line = " · ".join(f"${t['symbol']}" for t in spots)
+            welcome = (
+                f"⚡ AlphaGate — {ui['simple_hero_title']}\n\n"
+                f"{ui['simple_hero_sub']}\n\n"
+                f"🔥 Hot now: {hot_line}\n"
+                "👉 Paste any Solana Mint address or Pump.fun / DexScreener link (or use /trending)."
+            )
+            markup = {
+                "inline_keyboard": [
+                    [{"text": f"⚡ Open AlphaGate ({lang})", "url": f"{base}/{lang}"}],
+                ]
+            }
+            self.send_message(chat_id, welcome, reply_markup=markup, reply_to_message_id=msg_id)
+            return {"handled": True, "action": "start"}
+
+        if cmd in ("/trending", "/hot"):
+            spots = self.engines.pick_spotlight_tokens(limit=5)
+            lines = ["🔥 Live Trending New Solana Coins (24h Vol):"]
+            kb: list[list[dict[str, str]]] = []
+            for idx, tok in enumerate(spots, 1):
+                lines.append(f"{idx}. ${tok['symbol']} — Vol {_fmt_usd(tok.get('volume_24h_usd', 0))} | TVL {_fmt_usd(tok.get('tvl_usd', 0))}")
+                kb.append([{"text": f"🔍 Check & Swap ${tok['symbol']}", "url": f"{base}/{lang}?token={tok['mint']}"}])
+            self.send_message(chat_id, "\n".join(lines), reply_markup={"inline_keyboard": kb}, reply_to_message_id=msg_id)
+            return {"handled": True, "action": "trending", "count": len(spots)}
+
+        # Extract token target: explicit /check, pasted Mint (works in DMs & groups), or DM ticker
+        token_q: str | None = None
+        if cmd in ("/check", "/scan"):
+            parts = text.split(None, 1)
+            if len(parts) > 1:
+                arg = parts[1].strip()
+                token_q = extract_solana_mint_from_text(arg) or arg.lstrip("$").split()[0]
+        else:
+            mint_found = extract_solana_mint_from_text(text)
+            if mint_found:
+                token_q = mint_found
+            elif chat_type == "private" and not text.startswith("/"):
+                m = SIMPLE_SYM_RE.match(text)
+                if m:
+                    token_q = m.group(1)
+
+        if not token_q:
+            return {"handled": False, "reason": "ignored_chatter"}
+
+        try:
+            rep = self.engines.quick_risk_preview(token_q, lang=lang)
+        except Exception:
+            if chat_type == "private":
+                self.send_message(
+                    chat_id,
+                    f"⚠️ Could not find Solana token '{token_q[:32]}'. Please paste a valid Solana Mint address.",
+                    reply_to_message_id=msg_id,
+                )
+            return {"handled": False, "reason": "token_not_found"}
+
+        card_text, markup = format_tg_report_card(rep, lang=lang, base_url=base)
+        self.send_message(chat_id, card_text, reply_markup=markup, reply_to_message_id=msg_id)
+        if self.notifier is not None:
+            self.notifier.notify_visitor_scan(
+                rep["symbol"],
+                rep["swap_guard"],
+                int(rep["safety_score"]),
+                lang,
+                f"tg:{chat_id}",
+                "TelegramBot",
+                via="公開 TG 查幣 Bot",
+                is_auto=False,
+            )
+        return {"handled": True, "action": "check", "symbol": rep["symbol"], "mint": rep["mint"]}

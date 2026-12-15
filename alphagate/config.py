@@ -93,6 +93,16 @@ class Settings:
     telegram_chat_id: str = ""
     telegram_topic_map: dict[str, int] = field(default_factory=dict)
 
+    public_tg_bot_token: str = ""
+    public_tg_webhook_secret: str = ""
+    public_tg_channel_id: str = ""
+
+    x_api_key: str = ""
+    x_api_secret: str = ""
+    x_access_token: str = ""
+    x_access_secret: str = ""
+    social_autopost_interval_sec: int = 7200
+
     @property
     def live_wallet_configured(self) -> bool:
         return bool(self.merchant_solana_wallet and len(self.merchant_solana_wallet) >= 32)
@@ -164,4 +174,12 @@ def load_settings(env_file: Path | None = None) -> Settings:
         telegram_bot_token=_env_str(dotenv, "TELEGRAM_BOT_TOKEN", ""),
         telegram_chat_id=_env_str(dotenv, "TELEGRAM_CHAT_ID", ""),
         telegram_topic_map=topic_map,
+        public_tg_bot_token=_env_str(dotenv, "PUBLIC_TG_BOT_TOKEN", ""),
+        public_tg_webhook_secret=_env_str(dotenv, "PUBLIC_TG_WEBHOOK_SECRET", ""),
+        public_tg_channel_id=_env_str(dotenv, "PUBLIC_TG_CHANNEL_ID", ""),
+        x_api_key=_env_str(dotenv, "X_API_KEY", ""),
+        x_api_secret=_env_str(dotenv, "X_API_SECRET", ""),
+        x_access_token=_env_str(dotenv, "X_ACCESS_TOKEN", ""),
+        x_access_secret=_env_str(dotenv, "X_ACCESS_SECRET", ""),
+        social_autopost_interval_sec=max(1800, _env_int(dotenv, "SOCIAL_AUTOPOST_INTERVAL_SEC", 7200)),
     )

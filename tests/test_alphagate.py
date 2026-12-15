@@ -760,6 +760,103 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertEqual(bal["amount_raw"], "42500000000")
         self.assertEqual(bal["ui_amount"], 42500.0)
 
+    def test_16_public_tg_bot_webhook_and_x_social_autoposter(self) -> None:
+        from alphagate.notifier import OwnerTelegramNotifier
+        from alphagate.public_tg_bot import PublicTelegramCheckBot
+        from alphagate.social_autopost import SocialAutoPoster, build_oauth1_auth_header
+
+        tg_sent: list[tuple[Any, str, Any]] = []
+        owner_alerts: list[str] = []
+        self.settings.public_tg_webhook_secret = "test_secret_abc"
+        self.settings.public_tg_channel_id = "@AlphaGateTestChan"
+        self.app.notifier = OwnerTelegramNotifier(self.settings, sender_fn=lambda txt: (owner_alerts.append(txt) or True))
+        self.app.public_tg_bot = PublicTelegramCheckBot(
+            self.settings,
+            self.engines,
+            notifier=self.app.notifier,
+            sender_fn=lambda cid, txt, kb: (tg_sent.append((cid, txt, kb)) or True),
+        )
+
+        # 1. Wrong webhook secret -> 403
+        st_bad, _, _ = self._req(
+            "/api/tg/public-webhook",
+            method="POST",
+            body={"message": {"chat": {"id": 999, "type": "private"}, "text": "/start"}},
+            headers={"X-Telegram-Bot-Api-Secret-Token": "wrong"},
+        )
+        self.assertEqual(st_bad, 403)
+
+        # 2. Normal group chatter -> ignored (0 replies)
+        st_ign, _, raw_ign = self._req(
+            "/api/tg/public-webhook",
+            method="POST",
+            body={"message": {"chat": {"id": -1001, "type": "supergroup"}, "text": "gm everyone what are we buying?"}},
+            headers={"X-Telegram-Bot-Api-Secret-Token": "test_secret_abc"},
+        )
+        self.assertEqual(st_ign, 200)
+        self.assertFalse(json.loads(raw_ign)["handled"])
+        self.assertEqual(len(tg_sent), 0)
+
+        # 3. Group message containing a pump.fun URL with TRAP_MINT -> extracts Mint, replies with report + buttons, alerts owner
+        st_chk, _, raw_chk = self._req(
+            "/api/tg/public-webhook",
+            method="POST",
+            body={
+                "message": {
+                    "message_id": 42,
+                    "chat": {"id": -1001, "type": "supergroup"},
+                    "from": {"language_code": "zh-TW"},
+                    "text": f"Check this coin: https://pump.fun/coin/{TRAP_MINT}",
+                }
+            },
+            headers={"X-Telegram-Bot-Api-Secret-Token": "test_secret_abc"},
+        )
+        self.assertEqual(st_chk, 200)
+        self.assertTrue(json.loads(raw_chk)["handled"])
+        self.assertEqual(len(tg_sent), 1)
+        self.assertIn("RUGX", tg_sent[0][1])
+        self.assertIn("DexScreener", json.dumps(tg_sent[0][2]))
+        self.assertTrue(any("公開 TG 查幣 Bot" in m for m in owner_alerts))
+
+        # 4. /trending command works
+        st_tr, _, raw_tr = self._req(
+            "/api/tg/public-webhook",
+            method="POST",
+            body={"message": {"chat": {"id": 555, "type": "private"}, "text": "/trending"}},
+            headers={"X-Telegram-Bot-Api-Secret-Token": "test_secret_abc"},
+        )
+        self.assertEqual(st_tr, 200)
+        self.assertEqual(json.loads(raw_tr)["action"], "trending")
+
+        # 5. OAuth 1.0a header + X & Public TG Channel auto-poster + 24h deduplication
+        auth = build_oauth1_auth_header("POST", "https://api.x.com/2/tweets", "ck", "cs", "tk", "ts")
+        self.assertTrue(auth.startswith("OAuth "))
+        self.assertIn('oauth_signature="', auth)
+
+        x_posts: list[str] = []
+        poster = SocialAutoPoster(
+            self.settings,
+            self.store,
+            self.engines,
+            public_tg_bot=self.app.public_tg_bot,
+            x_poster_fn=lambda txt: (x_posts.append(txt) or True),
+        )
+        self.store.upsert_discovered_tokens(
+            [{"mint": TRAP_MINT, "symbol": "RUGX", "name": "Rug Trap", "price_usd": 0.012, "tvl_usd": 12000.0, "volume_24h_usd": 480000.0}]
+        )
+        r1 = poster.post_next_spotlight()
+        self.assertTrue(r1["posted"])
+        self.assertTrue(r1["x_ok"])
+        self.assertTrue(r1["tg_ok"])
+        self.assertEqual(len(x_posts), 1)
+        self.assertLessEqual(len(x_posts[0]), 280)
+        self.assertIn("$RUGX", x_posts[0])
+        self.assertIn(f"CA: {TRAP_MINT}", x_posts[0])
+
+        # Second immediate run skips already-posted TRAP_MINT (deduplicated for 24h)
+        r2 = poster.post_next_spotlight()
+        self.assertNotEqual(r2.get("mint"), TRAP_MINT)
+
 
 if __name__ == "__main__":
     unittest.main()

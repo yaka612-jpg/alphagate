@@ -17,7 +17,9 @@ from .i18n import SUPPORTED_LANGS, UI_STRINGS, get_ui_strings, resolve_lang
 from .mcp_server import MCP_TOOLS, authorize_paid_access, handle_mcp_jsonrpc
 from .notifier import OwnerTelegramNotifier
 from .polyquant_bridge import PolyQuantBridge
+from .public_tg_bot import PublicTelegramCheckBot
 from .seo import render_seo_token_report_html, render_sitemap_xml
+from .social_autopost import SocialAutoPoster
 from .solana_pay import (
     SolanaRPCClient,
     b58decode,
@@ -42,6 +44,8 @@ class AlphaGateApp:
         engines: AlphaGateEngines | None = None,
         polyquant: PolyQuantBridge | None = None,
         notifier: OwnerTelegramNotifier | None = None,
+        public_tg_bot: PublicTelegramCheckBot | None = None,
+        social_autopost: SocialAutoPoster | None = None,
     ) -> None:
         self.settings = settings
         self.store = store or AlphaGateStore(settings.database_path)
@@ -49,6 +53,13 @@ class AlphaGateApp:
         self.engines = engines or AlphaGateEngines(settings, self.store, rpc_client=self.rpc)
         self.polyquant = polyquant or PolyQuantBridge(settings)
         self.notifier = notifier or OwnerTelegramNotifier(settings)
+        self.public_tg_bot = public_tg_bot or PublicTelegramCheckBot(settings, self.engines, notifier=self.notifier)
+        self.social_autopost = social_autopost or SocialAutoPoster(
+            settings,
+            self.store,
+            self.engines,
+            public_tg_bot=self.public_tg_bot,
+        )
 
 
 def make_handler(app: AlphaGateApp):
@@ -296,6 +307,8 @@ def make_handler(app: AlphaGateApp):
                         "merchant_wallet": s.effective_merchant_wallet,
                         "jupiter_fee_bps": s.jupiter_fee_bps,
                         "supported_langs": list(SUPPORTED_LANGS),
+                        "public_tg_bot_enabled": app.public_tg_bot.enabled,
+                        "social_autopost_enabled": app.social_autopost.enabled,
                         "pricing": {
                             "x402_dossier_usdc": s.x402_price_dossier_usdc,
                             "x402_alpha_usdc": s.x402_price_alpha_usdc,
@@ -602,6 +615,18 @@ def make_handler(app: AlphaGateApp):
             lang = self._resolve_req_lang(qs)
             if body.get("lang"):
                 lang = resolve_lang(query_lang=str(body.get("lang")))
+
+            if path == "/api/tg/public-webhook":
+                if not app.public_tg_bot.enabled:
+                    self._send_json(503, {"ok": False, "error": "Public Telegram bot not configured."})
+                    return
+                sec_hdr = self.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+                if not app.public_tg_bot.verify_secret(sec_hdr):
+                    self._send_json(403, {"ok": False, "error": "Invalid webhook secret token."})
+                    return
+                res = app.public_tg_bot.handle_update(body)
+                self._send_json(200, {"ok": True, **res})
+                return
 
             if path == "/mcp":
                 resp = handle_mcp_jsonrpc(
