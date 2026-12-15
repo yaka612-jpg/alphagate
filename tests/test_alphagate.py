@@ -637,6 +637,57 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertIn("+1.00 USDC", joined)
         self.assertIn("+0.0055 SOL", joined)
 
+    def test_14_direct_sol_and_usdc_swap_quote_build_and_submitted(self) -> None:
+        from alphagate.notifier import OwnerTelegramNotifier
+
+        sent_msgs: list[str] = []
+        self.app.notifier = OwnerTelegramNotifier(self.settings, sender_fn=lambda txt: (sent_msgs.append(txt) or True))
+        user_hdr = {"X-Forwarded-For": "198.51.100.77", "User-Agent": "Mozilla/5.0"}
+
+        # 1. Passive GET /api/swap/quote (SOL -> BONK) returns estimate & sends ZERO Telegram alerts
+        st_q, _, raw_q = self._req("/api/swap/quote?input_token=SOL&output_token=BONK&amount=0.5&slippage_bps=250&lang=zh-TW", headers=user_hdr)
+        self.assertEqual(st_q, 200)
+        q_data = json.loads(raw_q)["swap"]
+        self.assertEqual(q_data["input_symbol"], "SOL")
+        self.assertAlmostEqual(q_data["input_amount"], 0.5, places=4)
+        self.assertGreater(q_data["est_output_tokens"], 0)
+        self.assertEqual(len(sent_msgs), 0)
+
+        # 2. Honeypot BLOCK token is strictly blocked on /api/swap/quote (403)
+        st_blk, _, _ = self._req(f"/api/swap/quote?input_token=SOL&output_token={TRAP_MINT}&amount=0.2", headers=user_hdr)
+        self.assertEqual(st_blk, 403)
+
+        # 3. Auto-flip when input_token == SOL and output_token == SOL -> flips input to USDC
+        st_flip, _, raw_flip = self._req("/api/swap/quote?input_token=SOL&output_token=SOL&amount=100", headers=user_hdr)
+        self.assertEqual(st_flip, 200)
+        self.assertEqual(json.loads(raw_flip)["swap"]["input_symbol"], "USDC")
+
+        # 4. Direct Phantom Swap build (SOL -> BONK with user_public_key) returns swap_transaction_b64 & notifies
+        st_b, _, raw_b = self._req(
+            "/api/swap/build",
+            method="POST",
+            body={"input_token": "SOL", "output_token": "BONK", "input_amount": 0.25, "slippage_bps": 250, "user_public_key": TEST_PAYER, "lang": "zh-TW"},
+            headers=user_hdr,
+        )
+        self.assertEqual(st_b, 200)
+        b_sw = json.loads(raw_b)["swap"]
+        self.assertEqual(b_sw["swap_transaction_b64"], "mock_tx_b64")
+        self.assertEqual(b_sw["input_symbol"], "SOL")
+
+        # 5. Submitted on-chain swap receipt validates Base58 sig & sends Solscan alert
+        fake_sig = "5" * 88
+        st_sub, _, raw_sub = self._req(
+            "/api/swap/submitted",
+            method="POST",
+            body={"tx_signature": fake_sig, "input_symbol": "SOL", "input_amount": 0.25, "output_symbol": "BONK", "amount_usd": 48.75, "wallet": TEST_PAYER, "lang": "zh-TW"},
+            headers=user_hdr,
+        )
+        self.assertEqual(st_sub, 200)
+        self.assertIn("solscan.io/tx/", json.loads(raw_sub)["solscan_url"])
+        joined = "\n".join(sent_msgs)
+        self.assertIn("Phantom 直連", joined)
+        self.assertIn("Swap 已簽名上鏈", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

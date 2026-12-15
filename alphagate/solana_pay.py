@@ -660,12 +660,12 @@ _MERCHANT_ATA_CACHE: dict[str, tuple[float, str]] = {}
 
 
 def _resolve_jupiter_fee_account(settings: Settings, input_mint: str) -> str:
-    """Return explicit JUPITER_REFERRAL_ACCOUNT or auto-discovered merchant USDC ATA."""
-    if is_valid_solana_address(settings.jupiter_referral_account):
+    """Return matching merchant SPL feeAccount for input_mint (never attach USDC ATA to non-USDC swaps)."""
+    if input_mint == settings.usdc_mint and is_valid_solana_address(settings.jupiter_referral_account):
         return settings.jupiter_referral_account.strip()
-    if not settings.live_wallet_configured or input_mint != settings.usdc_mint:
+    if not settings.live_wallet_configured:
         return ""
-    cache_key = f"{settings.effective_merchant_wallet}:{settings.usdc_mint}"
+    cache_key = f"{settings.effective_merchant_wallet}:{input_mint}"
     now = time.time()
     cached = _MERCHANT_ATA_CACHE.get(cache_key)
     if cached and now < cached[0]:
@@ -673,7 +673,7 @@ def _resolve_jupiter_fee_account(settings: Settings, input_mint: str) -> str:
     ata_pubkey = ""
     try:
         acct = SolanaRPCClient(settings.solana_rpc_url, timeout_sec=4.0).find_token_account(
-            settings.effective_merchant_wallet, settings.usdc_mint
+            settings.effective_merchant_wallet, input_mint
         )
         if acct and is_valid_solana_address(acct.get("pubkey", "")):
             ata_pubkey = acct["pubkey"]
@@ -689,17 +689,21 @@ def build_monetized_jupiter_swap(
     output_mint: str,
     amount_usd: float,
     user_public_key: str | None = None,
-    slippage_bps: int = 50,
+    slippage_bps: int = 100,
     lang: str = "en",
+    input_amount_raw: int | None = None,
 ) -> dict[str, Any]:
-    """Fetch Jupiter swap quote with platformFeeBps referral monetization + optional unsigned tx."""
-    amount_usd = max(1.0, float(amount_usd))
-    amount_raw = int(round(amount_usd * 1_000_000))  # USDC 6 decimals input
-    fee_bps = settings.jupiter_fee_bps
-    gross_fee_usd = round(amount_usd * fee_bps / 10_000.0, 4)
-    # Jupiter Ultra/Referral retains 20% of integrator fee; direct ATA nets up to 100%
-    net_integrator_fee_usd = round(gross_fee_usd * 0.80, 4)
+    """Fetch Jupiter swap quote (SOL or USDC input) with matching feeAccount + optional unsigned tx."""
+    amount_usd = max(0.5, float(amount_usd))
+    amount_raw = (
+        int(input_amount_raw)
+        if (input_amount_raw is not None and int(input_amount_raw) > 0)
+        else int(round(amount_usd * 1_000_000))
+    )
     fee_account = _resolve_jupiter_fee_account(settings, input_mint)
+    effective_fee_bps = settings.jupiter_fee_bps if fee_account else 0
+    gross_fee_usd = round(amount_usd * effective_fee_bps / 10_000.0, 4) if effective_fee_bps > 0 else 0.0
+    net_integrator_fee_usd = round(gross_fee_usd * 0.80, 4)
     blink_url = (
         f"{settings.public_base_url}/api/actions/swap?"
         f"{urllib.parse.urlencode({'mint': output_mint, 'amount_usd': f'{amount_usd:.2f}', 'lang': lang})}"
@@ -709,15 +713,15 @@ def build_monetized_jupiter_swap(
     quote_data: dict[str, Any] | None = None
     source = "live_jupiter"
     if input_mint != output_mint:
-        qs = urllib.parse.urlencode(
-            {
-                "inputMint": input_mint,
-                "outputMint": output_mint,
-                "amount": str(amount_raw),
-                "slippageBps": str(slippage_bps),
-                "platformFeeBps": str(fee_bps),
-            }
-        )
+        q_params: dict[str, str] = {
+            "inputMint": input_mint,
+            "outputMint": output_mint,
+            "amount": str(amount_raw),
+            "slippageBps": str(slippage_bps),
+        }
+        if effective_fee_bps > 0:
+            q_params["platformFeeBps"] = str(effective_fee_bps)
+        qs = urllib.parse.urlencode(q_params)
         req = urllib.request.Request(
             f"https://lite-api.jup.ag/swap/v1/quote?{qs}",
             headers={"Accept": "application/json", "User-Agent": "AlphaGate/1.0"},
@@ -746,6 +750,7 @@ def build_monetized_jupiter_swap(
                 "quoteResponse": quote_data,
                 "userPublicKey": user_public_key.strip(),
                 "wrapAndUnwrapSol": True,
+                "dynamicComputeUnitLimit": True,
             }
             if fee_account:
                 swap_body["feeAccount"] = fee_account
@@ -774,7 +779,7 @@ def build_monetized_jupiter_swap(
         "price_impact_pct": impact_pct,
         "route_labels": routes,
         "slippage_bps": slippage_bps,
-        "platform_fee_bps": fee_bps,
+        "platform_fee_bps": effective_fee_bps,
         "gross_fee_usd": gross_fee_usd,
         "est_net_integrator_fee_usd": net_integrator_fee_usd,
         "referral_account_configured": bool(fee_account),

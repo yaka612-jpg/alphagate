@@ -204,8 +204,19 @@
       </div>
       <p class="muted">Token-2022 Extensions: <code>${esc(extList)}</code> · SHA-256 Proof: <code>${esc(String(d.attestation_sha256 || "").slice(0, 16))}...</code></p>
       ${flagsHtml}
+      ${d.swap_guard !== "BLOCK" ? `<div class="row mt-12"><button class="btn primary" id="btn-dossier-jump-swap" type="button">👻 ${esc((uiStrings?.btn_instant_swap_tpl || "Instant Swap {symbol} with Phantom").replace("{symbol}", d.symbol))}</button></div>` : ""}
       <details><summary>View Raw Attested JSON</summary><pre class="codebox">${esc(JSON.stringify(d, null, 2))}</pre></details>
     `;
+    const jumpSwap = $("btn-dossier-jump-swap");
+    if (jumpSwap) {
+      jumpSwap.onclick = () => {
+        const directBtn = $("btn-direct-swap");
+        if (directBtn) {
+          directBtn.scrollIntoView({ behavior: "smooth", block: "center" });
+          directBtn.click();
+        }
+      };
+    }
   }
 
   function renderPqCardHtml(item) {
@@ -367,16 +378,43 @@
       .map((b) => `<li>✓ ${esc(b)}</li>`)
       .join("");
 
+    const defaultPayCur = String(data.symbol || "").toUpperCase() === "SOL" ? "USDC" : "SOL";
+    const defaultAmt = defaultPayCur === "SOL" ? "0.1" : "100";
+    const defaultSlip = Number(data.tvl_usd || 0) < 200000 ? 250 : 100;
+    const directTitle = (uiStrings?.direct_swap_title_tpl || "⚡ Direct Swap {symbol}").replace("{symbol}", data.symbol);
+    const instantBtnLbl = (uiStrings?.btn_instant_swap_tpl || "👻 Instant Swap {symbol} with Phantom").replace("{symbol}", data.symbol);
+    const solLabel = uiStrings?.pay_with_sol || "◎ Pay SOL";
+    const usdcLabel = uiStrings?.pay_with_usdc || "💵 Pay USDC";
+    const slipLabel = uiStrings?.slippage_lbl || "Slippage";
+    const jupFallbackLbl = uiStrings?.open_jup_fallback || "↗ Or open on Jupiter";
+
     const swapActionHtml = swap.enabled
       ? `
         <div class="sub-card">
-          <h4>⚡ ${esc(uiStrings?.cta_swap_safe || "Safe Swap via Jupiter")}</h4>
-          <label class="muted" style="display:block;margin-bottom:6px">${esc(uiStrings?.lbl_swap_amount || "Amount (USDC)")}</label>
-          <div class="row">
-            <input id="swap-usd-input" type="number" value="100" min="1" step="10" style="max-width:130px" />
-            <button class="btn primary" id="btn-do-swap" type="button">⚡ ${esc(uiStrings?.cta_swap_safe || "Safe Swap")}</button>
+          <h4>${esc(directTitle)}</h4>
+          <div class="swap-toggle-row">
+            <div class="swap-pills" id="swap-cur-pills">
+              <button class="mini-pill${defaultPayCur === "SOL" ? " active" : ""}" data-cur="SOL" type="button">${esc(solLabel)}</button>
+              <button class="mini-pill${defaultPayCur === "USDC" ? " active" : ""}" data-cur="USDC" type="button">${esc(usdcLabel)}</button>
+            </div>
+            <div class="swap-pills" id="swap-slip-pills" title="${esc(slipLabel)}">
+              <button class="mini-pill${defaultSlip === 50 ? " active" : ""}" data-slip="50" type="button">0.5%</button>
+              <button class="mini-pill${defaultSlip === 100 ? " active" : ""}" data-slip="100" type="button">1%</button>
+              <button class="mini-pill${defaultSlip === 250 ? " active" : ""}" data-slip="250" type="button">2.5%</button>
+            </div>
           </div>
-          <div id="swap-quote-card" class="mt-12 hidden"></div>
+          <div class="row" style="margin-bottom:8px">
+            <input id="swap-amt-input" type="number" value="${defaultAmt}" min="0.01" step="any" style="max-width:140px;font-weight:700" />
+            <span id="swap-cur-badge" class="chip">${defaultPayCur}</span>
+            <div class="swap-pills" id="swap-preset-pills"></div>
+          </div>
+          <div id="swap-live-preview" class="swap-est-box">⏳ Calculating live Jupiter route...</div>
+          <button class="btn primary full" id="btn-direct-swap" type="button">${esc(instantBtnLbl)}</button>
+          <div id="swap-status-box" class="muted mt-12 hidden"></div>
+          <div class="swap-fallback-row">
+            <span>Jupiter Protected Router</span>
+            <a id="swap-jup-link" href="${esc(swap.jupiter_web_url || "https://jup.ag")}" target="_blank" rel="noopener">${esc(jupFallbackLbl)}</a>
+          </div>
         </div>
       `
       : `
@@ -417,41 +455,150 @@
 
     $("btn-unlock-dossier-inline").onclick = unlockDossier;
 
-    const doSwap = $("btn-do-swap");
-    if (doSwap) {
-      doSwap.onclick = async () => {
-        const amt = Number($("swap-usd-input")?.value || 100);
-        const card = $("swap-quote-card");
-        card.classList.remove("hidden");
-        card.innerHTML = `<div class="muted">Fetching best Jupiter route...</div>`;
-        const sRes = await fetch("/api/swap/build", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ output_token: data.mint, amount_usd: amt, user_public_key: walletPubkey || null, lang: currentLang }),
-        });
-        const sData = await sRes.json();
-        const sw = sData.swap || {};
-        const routeStr = (sw.route_labels || ["Jupiter"]).join(" → ");
-        card.innerHTML = `
-          <div class="signal-row" style="margin:0">
-            <div><strong>Route:</strong> ${esc(routeStr)} · <strong>Impact:</strong> ${esc(sw.price_impact_pct)}%</div>
-            <div class="row" style="margin-top:8px">
-              ${sw.swap_transaction_b64 ? `<button class="btn primary small" id="btn-sign-jup" type="button">👻 Sign in Phantom</button>` : ""}
-              <a class="btn secondary small" href="${esc(sw.jupiter_web_url)}" target="_blank" rel="noopener">↗ Open Jupiter</a>
-            </div>
-          </div>
-        `;
-        const signBtn = $("btn-sign-jup");
-        if (signBtn && sw.swap_transaction_b64) {
-          signBtn.onclick = async () => {
-            const p = getPhantom();
-            if (!p) return;
-            const { VersionedTransaction } = await import("https://esm.sh/@solana/web3.js@1.95.8");
-            const rawBytes = Uint8Array.from(atob(sw.swap_transaction_b64), (c) => c.charCodeAt(0));
-            await p.signAndSendTransaction(VersionedTransaction.deserialize(rawBytes));
+    const directSwapBtn = $("btn-direct-swap");
+    if (directSwapBtn) {
+      let swapCur = defaultPayCur;
+      let swapSlip = defaultSlip;
+      let quoteTimer = null;
+
+      const renderPresets = () => {
+        const wrap = $("swap-preset-pills");
+        if (!wrap) return;
+        const vals = swapCur === "SOL" ? ["0.05", "0.1", "0.5", "1"] : ["25", "100", "250", "500"];
+        wrap.innerHTML = "";
+        vals.forEach((v) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "mini-pill";
+          b.textContent = swapCur === "SOL" ? `${v} SOL` : `$${v}`;
+          b.onclick = () => {
+            $("swap-amt-input").value = v;
+            refreshLiveQuote();
           };
+          wrap.appendChild(b);
+        });
+      };
+
+      const refreshLiveQuote = async () => {
+        const previewEl = $("swap-live-preview");
+        const amt = Number($("swap-amt-input")?.value || 0);
+        if (!previewEl || !(amt > 0)) return;
+        previewEl.textContent = "⏳ Fetching live Jupiter quote...";
+        try {
+          const qUrl = `/api/swap/quote?output_token=${encodeURIComponent(data.mint)}&input_token=${encodeURIComponent(swapCur)}&amount=${encodeURIComponent(amt)}&slippage_bps=${swapSlip}&lang=${encodeURIComponent(currentLang)}`;
+          const qRes = await fetch(qUrl);
+          const qData = await qRes.json();
+          if (!qRes.ok) {
+            previewEl.textContent = `⚠️ ${qData.error || "Quote unavailable"}`;
+            return;
+          }
+          const sw = qData.swap || {};
+          const routeStr = (sw.route_labels || ["Jupiter"]).slice(0, 2).join(" → ");
+          const estLbl = uiStrings?.est_receive_lbl || "Est. Receive";
+          const estOut = Number(sw.est_output_tokens || 0);
+          const estText = estOut > 0
+            ? `${estOut.toLocaleString(undefined, { maximumFractionDigits: estOut >= 10 ? 2 : 5 })} ${esc(data.symbol)}`
+            : esc(data.symbol);
+          previewEl.innerHTML = `<strong>${esc(estLbl)}:</strong> ≈ ${estText} <span class="muted">(~${fmtUsd(sw.amount_usd)})</span><br/><span class="muted">Route: ${esc(routeStr)} · Impact: ${esc(sw.price_impact_pct)}%</span>`;
+          if (sw.jupiter_web_url && $("swap-jup-link")) $("swap-jup-link").href = sw.jupiter_web_url;
+        } catch (_err) {
+          previewEl.textContent = "⚠️ Live quote temporarily unavailable — try Jupiter link below.";
         }
-        loadHealth();
+      };
+
+      $("swap-cur-pills").querySelectorAll("button").forEach((btn) => {
+        btn.onclick = () => {
+          swapCur = btn.dataset.cur;
+          $("swap-cur-pills").querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
+          $("swap-cur-badge").textContent = swapCur;
+          $("swap-amt-input").value = swapCur === "SOL" ? "0.1" : "100";
+          renderPresets();
+          refreshLiveQuote();
+        };
+      });
+
+      $("swap-slip-pills").querySelectorAll("button").forEach((btn) => {
+        btn.onclick = () => {
+          swapSlip = Number(btn.dataset.slip || 100);
+          $("swap-slip-pills").querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
+          refreshLiveQuote();
+        };
+      });
+
+      $("swap-amt-input").addEventListener("input", () => {
+        if (quoteTimer) clearTimeout(quoteTimer);
+        quoteTimer = setTimeout(refreshLiveQuote, 320);
+      });
+
+      renderPresets();
+      refreshLiveQuote();
+
+      directSwapBtn.onclick = async () => {
+        const amt = Number($("swap-amt-input")?.value || 0);
+        const stBox = $("swap-status-box");
+        stBox.classList.remove("hidden");
+        if (!(amt > 0)) {
+          stBox.textContent = "Please enter a valid swap amount.";
+          return;
+        }
+        const provider = getPhantom();
+        if (!provider) {
+          const jupHref = $("swap-jup-link")?.href || swap.jupiter_web_url || "https://jup.ag";
+          stBox.innerHTML = `Phantom extension not detected in this browser. <a href="${esc(jupHref)}" target="_blank" rel="noopener"><strong>↗ Open pre-filled swap on Jupiter</strong></a>`;
+          return;
+        }
+        try {
+          stBox.textContent = "👻 Connecting Phantom wallet...";
+          const conn = await connectPhantom();
+          if (!conn) return;
+          stBox.textContent = `⚡ Building live Jupiter ${swapCur} → ${data.symbol} transaction...`;
+          const sRes = await fetch("/api/swap/build", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              input_token: swapCur,
+              output_token: data.mint,
+              input_amount: amt,
+              slippage_bps: swapSlip,
+              user_public_key: conn.pubkey,
+              lang: currentLang,
+            }),
+          });
+          const sData = await sRes.json();
+          if (!sRes.ok) {
+            stBox.textContent = `🚨 ${sData.error || "Swap blocked or failed."}`;
+            return;
+          }
+          const sw = sData.swap || {};
+          if (!sw.swap_transaction_b64) {
+            stBox.innerHTML = `Route unavailable for direct signing right now. <a href="${esc(sw.jupiter_web_url || "https://jup.ag")}" target="_blank" rel="noopener"><strong>↗ Complete on Jupiter</strong></a>`;
+            return;
+          }
+          stBox.textContent = `👻 Please approve ${amt} ${swapCur} → ${data.symbol} in Phantom...`;
+          const { VersionedTransaction } = await import("https://esm.sh/@solana/web3.js@1.95.8");
+          const rawBytes = Uint8Array.from(atob(sw.swap_transaction_b64), (c) => c.charCodeAt(0));
+          const signed = await conn.provider.signAndSendTransaction(VersionedTransaction.deserialize(rawBytes));
+          const txSig = signed?.signature || "";
+          const solscanUrl = `https://solscan.io/tx/${encodeURIComponent(txSig)}`;
+          stBox.innerHTML = `✅ <strong>Swap submitted on Solana!</strong> <a href="${solscanUrl}" target="_blank" rel="noopener">↗ View on Solscan (${esc(txSig.slice(0, 10))}...)</a>`;
+          if (txSig) {
+            fetch("/api/swap/submitted", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                tx_signature: txSig,
+                input_symbol: sw.input_symbol || swapCur,
+                input_amount: sw.input_amount || amt,
+                output_symbol: sw.output_symbol || data.symbol,
+                amount_usd: sw.amount_usd || 0,
+                wallet: conn.pubkey,
+                lang: currentLang,
+              }),
+            }).catch(() => {});
+          }
+        } catch (err) {
+          stBox.textContent = `Phantom: ${err?.message || err}`;
+        }
       };
     }
   }

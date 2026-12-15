@@ -382,27 +382,68 @@ class AlphaGateEngines:
         amount_usd: float = 100.0,
         user_public_key: str | None = None,
         lang: str = "en",
+        input_token: str = "USDC",
+        input_amount: float | None = None,
+        slippage_bps: int = 100,
+        record_intent: bool = True,
     ) -> dict[str, Any]:
-        mint, symbol, _ = self.resolve_token(output_token)
+        mint, symbol, meta = self.resolve_token(output_token)
+        in_key = (input_token or "USDC").strip().upper()
+        if in_key == "SOL" or (input_token or "").strip() == SOL_MINT:
+            in_mint, in_symbol = SOL_MINT, "SOL"
+        else:
+            in_mint, in_symbol = self.settings.usdc_mint, "USDC"
+
+        # Auto-flip input asset if user swaps SOL->SOL or USDC->USDC
+        if in_mint == mint:
+            if mint == SOL_MINT:
+                in_mint, in_symbol = self.settings.usdc_mint, "USDC"
+            else:
+                in_mint, in_symbol = SOL_MINT, "SOL"
+
+        sol_px = self.get_sol_price_usd()
+        if in_symbol == "SOL":
+            in_amt = max(0.001, float(input_amount)) if input_amount is not None else round(max(1.0, float(amount_usd)) / sol_px, 6)
+            amt_usd = round(in_amt * sol_px, 2)
+            in_raw = int(round(in_amt * 1_000_000_000))
+        else:
+            in_amt = max(1.0, float(input_amount if input_amount is not None else amount_usd))
+            amt_usd = round(in_amt, 2)
+            in_raw = int(round(in_amt * 1_000_000))
+
+        clean_slip = max(10, min(1500, int(slippage_bps or 100)))
         if self._swap_builder is not None:
-            swap = self._swap_builder(self.settings.usdc_mint, mint, amount_usd, user_public_key, lang)
+            swap = self._swap_builder(in_mint, mint, amt_usd, user_public_key, lang)
+            swap["slippage_bps"] = clean_slip
         else:
             swap = build_monetized_jupiter_swap(
                 self.settings,
-                input_mint=self.settings.usdc_mint,
+                input_mint=in_mint,
                 output_mint=mint,
-                amount_usd=amount_usd,
+                amount_usd=amt_usd,
                 user_public_key=user_public_key,
+                slippage_bps=clean_slip,
+                lang=lang,
+                input_amount_raw=in_raw,
+            )
+
+        snap = self._fetch_pool_snapshot(mint, meta)
+        out_px = _safe_float(snap.get("price_usd"), _safe_float(meta.get("ref_price")))
+        est_out = round(amt_usd / out_px, 6 if out_px >= 1.0 else 2) if out_px > 0 else 0.0
+
+        swap["input_symbol"] = in_symbol
+        swap["input_amount"] = round(in_amt, 6)
+        swap["output_symbol"] = symbol
+        swap["est_output_tokens"] = est_out
+        swap["sol_price_usd"] = sol_px
+        if record_intent:
+            self.store.record_swap_referral_intent(
+                mint_in=in_mint,
+                mint_out=mint,
+                amount_usd=amt_usd,
+                est_net_fee_usd=float(swap.get("est_net_integrator_fee_usd") or 0.0),
                 lang=lang,
             )
-        swap["output_symbol"] = symbol
-        self.store.record_swap_referral_intent(
-            mint_in=self.settings.usdc_mint,
-            mint_out=mint,
-            amount_usd=amount_usd,
-            est_net_fee_usd=float(swap.get("est_net_integrator_fee_usd") or 0.0),
-            lang=lang,
-        )
         return swap
 
     def quick_risk_preview(self, token_query: str, lang: str = "en") -> dict[str, Any]:

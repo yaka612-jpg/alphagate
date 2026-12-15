@@ -225,14 +225,49 @@ class OwnerTelegramNotifier:
         lang: str,
         client_ip: str,
         channel: str = "Web",
+        input_symbol: str = "USDC",
+        input_amount: float | None = None,
+        has_wallet: bool = False,
     ) -> None:
         if not self.enabled or self._is_ignored_actor(client_ip, ""):
             return
         if not self._check_cooldown(f"swap:{client_ip}:{symbol}", 120.0, is_free_tier=False):
             return
+        if str(input_symbol).upper() == "SOL" and input_amount is not None:
+            in_str = f"{float(input_amount):g} SOL (~${float(amount_usd):.2f})"
+        else:
+            in_str = f"${float(amount_usd):.0f} USDC"
+        wallet_tag = " [Phantom 直連]" if has_wallet else ""
+        fee_part = f" (預估抽水 ~${float(est_fee_usd):.2f})" if float(est_fee_usd or 0.0) > 0 else ""
         msg = (
-            f"⚡ [AlphaGate Swap 報價] ${float(amount_usd):.0f} USDC → {symbol} (預估抽水 ~${float(est_fee_usd):.2f})\n"
+            f"⚡ [AlphaGate Swap 報價]{wallet_tag} {in_str} → {symbol}{fee_part}\n"
             f"渠道: {channel} · 語系: {lang} · 來源: {_mask_ip(client_ip)}"
+        )
+        self._enqueue(msg)
+
+    def notify_swap_executed(
+        self,
+        input_symbol: str,
+        input_amount: float,
+        output_symbol: str,
+        amount_usd: float,
+        tx_signature: str,
+        wallet: str,
+        lang: str,
+        client_ip: str,
+        user_agent: str = "",
+    ) -> None:
+        if not self.enabled or self._is_ignored_actor(client_ip, user_agent):
+            return
+        sig = (tx_signature or "").strip()
+        if not self._check_cooldown(f"swap_tx:{sig[:32]}", 60.0, is_free_tier=False):
+            return
+        w = (wallet or "unknown").strip()
+        w_short = f"{w[:6]}...{w[-4:]}" if len(w) > 12 else w
+        msg = (
+            f"🎉 [AlphaGate Swap 已簽名上鏈] {float(input_amount):g} {input_symbol} (~${float(amount_usd):.2f}) → {output_symbol}\n"
+            f"銀包: {w_short} · 語系: {lang}\n"
+            f"Solscan: https://solscan.io/tx/{sig}"
         )
         self._enqueue(msg)
 

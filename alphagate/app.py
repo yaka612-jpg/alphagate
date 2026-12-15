@@ -20,6 +20,7 @@ from .polyquant_bridge import PolyQuantBridge
 from .seo import render_seo_token_report_html, render_sitemap_xml
 from .solana_pay import (
     SolanaRPCClient,
+    b58decode,
     build_unsigned_sol_checkout_tx,
     build_unsigned_usdc_checkout_tx,
     extract_api_key,
@@ -361,6 +362,34 @@ def make_handler(app: AlphaGateApp):
                 self._send_json(200, app.polyquant.get_public_track_record(lang=lang))
                 return
 
+            if path == "/api/swap/quote":
+                lang = self._resolve_req_lang(qs)
+                out_token = (qs.get("output_token") or qs.get("token") or ["BONK"])[0].strip()
+                in_token = (qs.get("input_token") or ["SOL"])[0].strip()
+                raw_amt = (qs.get("amount") or [None])[0]
+                in_amt = float(raw_amt) if raw_amt not in (None, "") else None
+                amt_usd = float((qs.get("amount_usd") or ["25"])[0])
+                slip_bps = int((qs.get("slippage_bps") or ["150"])[0])
+                try:
+                    preview = app.engines.quick_risk_preview(out_token, lang=lang)
+                    if preview["swap_guard"] == "BLOCK":
+                        self._send_json(403, {"blocked": True, "error": "Token blocked by AlphaGate Pre-Trade Guard.", "preview": preview})
+                        return
+                    swap = app.engines.build_swap_quote(
+                        out_token,
+                        amount_usd=amt_usd,
+                        user_public_key=None,
+                        lang=lang,
+                        input_token=in_token,
+                        input_amount=in_amt,
+                        slippage_bps=slip_bps,
+                        record_intent=False,
+                    )
+                    self._send_json(200, {"guard": preview["swap_guard"], "safety_score": preview["safety_score"], "swap": swap})
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+
             if path == "/api/broadcast/preview":
                 token_q = (qs.get("token") or ["BONK"])[0]
                 try:
@@ -546,25 +575,65 @@ def make_handler(app: AlphaGateApp):
 
             if path == "/api/swap/build":
                 out_token = str(body.get("output_token") or body.get("token") or "SOL")
+                in_token = str(body.get("input_token") or "USDC")
+                raw_in_amt = body.get("input_amount")
+                in_amt = float(raw_in_amt) if raw_in_amt not in (None, "") else None
                 amount_usd = float(body.get("amount_usd") or 100.0)
+                slip_bps = int(body.get("slippage_bps") or 150)
                 user_pk = body.get("user_public_key") or body.get("account")
                 try:
                     preview = app.engines.quick_risk_preview(out_token, lang=lang)
                     if preview["swap_guard"] == "BLOCK":
                         self._send_json(403, {"blocked": True, "error": "Token blocked by AlphaGate Pre-Trade Guard.", "preview": preview})
                         return
-                    swap = app.engines.build_swap_quote(out_token, amount_usd=amount_usd, user_public_key=user_pk, lang=lang)
+                    swap = app.engines.build_swap_quote(
+                        out_token,
+                        amount_usd=amount_usd,
+                        user_public_key=user_pk,
+                        lang=lang,
+                        input_token=in_token,
+                        input_amount=in_amt,
+                        slippage_bps=slip_bps,
+                        record_intent=True,
+                    )
                     app.notifier.notify_swap_intent(
                         swap["output_symbol"],
-                        amount_usd,
+                        float(swap.get("amount_usd") or amount_usd),
                         float(swap.get("est_net_integrator_fee_usd") or 0.0),
                         lang,
                         self._client_ip(),
                         channel="Web",
+                        input_symbol=str(swap.get("input_symbol") or "USDC"),
+                        input_amount=float(swap.get("input_amount") or amount_usd),
+                        has_wallet=bool(user_pk),
                     )
                     self._send_json(200, {"guard": preview["swap_guard"], "safety_score": preview["safety_score"], "swap": swap})
                 except Exception as exc:
                     self._send_json(400, {"error": str(exc)})
+                return
+
+            if path == "/api/swap/submitted":
+                sig = str(body.get("tx_signature") or "").strip()
+                if not (64 <= len(sig) <= 96):
+                    self._send_json(400, {"error": "Invalid Solana transaction signature."})
+                    return
+                try:
+                    b58decode(sig)
+                except ValueError:
+                    self._send_json(400, {"error": "Invalid Base58 transaction signature."})
+                    return
+                app.notifier.notify_swap_executed(
+                    input_symbol=str(body.get("input_symbol") or "SOL")[:12],
+                    input_amount=float(body.get("input_amount") or 0.0),
+                    output_symbol=str(body.get("output_symbol") or "TOKEN")[:18],
+                    amount_usd=float(body.get("amount_usd") or 0.0),
+                    tx_signature=sig,
+                    wallet=str(body.get("wallet") or ""),
+                    lang=lang,
+                    client_ip=self._client_ip(),
+                    user_agent=self.headers.get("User-Agent", ""),
+                )
+                self._send_json(200, {"ok": True, "solscan_url": f"https://solscan.io/tx/{sig}"})
                 return
 
             if path == "/api/actions/swap":
