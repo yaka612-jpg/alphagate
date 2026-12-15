@@ -24,6 +24,7 @@ from .solana_pay import (
     build_unsigned_sol_checkout_tx,
     build_unsigned_usdc_checkout_tx,
     extract_api_key,
+    is_valid_solana_address,
     verify_solana_payment,
 )
 from .store import AlphaGateStore
@@ -362,12 +363,56 @@ def make_handler(app: AlphaGateApp):
                 self._send_json(200, app.polyquant.get_public_track_record(lang=lang))
                 return
 
+            if path == "/api/wallet/token-balance":
+                wallet = (qs.get("wallet") or [""])[0].strip()
+                mint = (qs.get("mint") or [""])[0].strip()
+                if not is_valid_solana_address(wallet) or not is_valid_solana_address(mint):
+                    self._send_json(400, {"error": "Valid Solana wallet and mint addresses are required."})
+                    return
+                try:
+                    if mint == SOL_MINT:
+                        bal_res = app.rpc.call("getBalance", [wallet, {"commitment": "confirmed"}])
+                        lamports = int((bal_res or {}).get("value") or 0)
+                        self._send_json(
+                            200,
+                            {
+                                "wallet": wallet,
+                                "mint": mint,
+                                "amount_raw": str(lamports),
+                                "decimals": 9,
+                                "ui_amount": round(lamports / 1e9, 6),
+                            },
+                        )
+                        return
+                    acct = app.rpc.find_token_account(wallet, mint)
+                    if not acct:
+                        self._send_json(
+                            200,
+                            {"wallet": wallet, "mint": mint, "amount_raw": "0", "decimals": 6, "ui_amount": 0.0},
+                        )
+                        return
+                    self._send_json(
+                        200,
+                        {
+                            "wallet": wallet,
+                            "mint": mint,
+                            "amount_raw": str(acct["amount_raw"]),
+                            "decimals": int(acct["decimals"]),
+                            "ui_amount": float(acct.get("ui_amount", 0.0)),
+                        },
+                    )
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+
             if path == "/api/swap/quote":
                 lang = self._resolve_req_lang(qs)
                 out_token = (qs.get("output_token") or qs.get("token") or ["BONK"])[0].strip()
                 in_token = (qs.get("input_token") or ["SOL"])[0].strip()
                 raw_amt = (qs.get("amount") or [None])[0]
                 in_amt = float(raw_amt) if raw_amt not in (None, "") else None
+                raw_in_raw = (qs.get("input_amount_raw") or [None])[0]
+                in_amt_raw = int(raw_in_raw) if raw_in_raw not in (None, "") else None
                 amt_usd = float((qs.get("amount_usd") or ["25"])[0])
                 slip_bps = int((qs.get("slippage_bps") or ["150"])[0])
                 try:
@@ -382,6 +427,7 @@ def make_handler(app: AlphaGateApp):
                         lang=lang,
                         input_token=in_token,
                         input_amount=in_amt,
+                        input_amount_raw=in_amt_raw,
                         slippage_bps=slip_bps,
                         record_intent=False,
                     )
@@ -578,6 +624,8 @@ def make_handler(app: AlphaGateApp):
                 in_token = str(body.get("input_token") or "USDC")
                 raw_in_amt = body.get("input_amount")
                 in_amt = float(raw_in_amt) if raw_in_amt not in (None, "") else None
+                raw_in_raw = body.get("input_amount_raw")
+                in_amt_raw = int(raw_in_raw) if raw_in_raw not in (None, "") else None
                 amount_usd = float(body.get("amount_usd") or 100.0)
                 slip_bps = int(body.get("slippage_bps") or 150)
                 user_pk = body.get("user_public_key") or body.get("account")
@@ -593,6 +641,7 @@ def make_handler(app: AlphaGateApp):
                         lang=lang,
                         input_token=in_token,
                         input_amount=in_amt,
+                        input_amount_raw=in_amt_raw,
                         slippage_bps=slip_bps,
                         record_intent=True,
                     )

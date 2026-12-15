@@ -111,11 +111,13 @@ def render_seo_token_report_html(
         <div class="stat"><small>Safety Score</small><strong>{score} / 100</strong></div>
         <div class="stat"><small>Price (USD)</small><strong>${price:.6g}</strong></div>
         <div class="stat"><small>Top Pool TVL</small><strong>${tvl:,.0f}</strong></div>
-        <div class="stat"><small>x402 Deep Audit</small><strong>{float(preview.get("unlock_x402_price_usdc", 1.00)):.2f} USDC / SOL</strong></div>
+        <div class="stat"><small>Top-10 Whales</small><strong>{float(preview.get("top10_whales_pct") or 0.0):.1f}%</strong></div>
+        <div class="stat"><small>Mint / Freeze Auth</small><strong>{"⚠️ Active" if preview.get("mint_authority") else "✅ Revoked"} / {"⚠️ Active" if preview.get("freeze_authority") else "✅ Revoked"}</strong></div>
+        <div class="stat"><small>Est. Exit Slippage</small><strong>{float(preview.get("est_exit_slippage_bps") or 0.0) / 100.0:.2f}%</strong></div>
       </div>
       <div class="actions">
+        <a class="btn primary" href="/{norm}?token={html.escape(mint or symbol)}">⚡ {html.escape(ui["cta_swap_safe"])} (Buy / Sell)</a>
         {swap_cta_html}
-        <a class="btn secondary" href="/{norm}?token={html.escape(symbol)}">{html.escape(ui["cta_unlock_x402"])}</a>
       </div>
     </div>
   </div>

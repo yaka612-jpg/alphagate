@@ -16,6 +16,7 @@ from typing import Any
 from .config import SOL_MINT, Settings
 
 SYSTEM_PROGRAM_ID = "11111111111111111111111111111111"
+COMPUTE_BUDGET_PROGRAM_ID = "ComputeBudget111111111111111111111111111111"
 MEMO_PROGRAM_ID = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"
 TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
 TOKEN_2022_PROGRAM_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
@@ -251,14 +252,27 @@ class SolanaRPCClient:
         if not items:
             return None
         best = items[0]
+        best_amt = -1
+        total_raw = 0
+        decimals = 6
+        for item in items:
+            acct = item.get("account") or {}
+            info = ((acct.get("data") or {}).get("parsed") or {}).get("info") or {}
+            tok_amt = info.get("tokenAmount") or {}
+            amt = int(tok_amt.get("amount") or 0)
+            dec = int(tok_amt.get("decimals") if tok_amt.get("decimals") is not None else 6)
+            total_raw += amt
+            if amt > best_amt:
+                best_amt = amt
+                best = item
+                decimals = dec
         acct = best.get("account") or {}
-        info = ((acct.get("data") or {}).get("parsed") or {}).get("info") or {}
-        tok_amt = info.get("tokenAmount") or {}
         return {
             "pubkey": str(best.get("pubkey") or ""),
             "program_id": str(acct.get("owner") or TOKEN_PROGRAM_ID),
-            "amount_raw": int(tok_amt.get("amount") or 0),
-            "decimals": int(tok_amt.get("decimals") or 6),
+            "amount_raw": total_raw,
+            "decimals": decimals,
+            "ui_amount": round(total_raw / (10 ** decimals), 6) if decimals >= 0 else float(total_raw),
         }
 
     def inspect_mint_onchain(self, mint_address: str) -> dict[str, Any]:
@@ -659,28 +673,143 @@ def build_unsigned_usdc_checkout_tx(
 _MERCHANT_ATA_CACHE: dict[str, tuple[float, str]] = {}
 
 
-def _resolve_jupiter_fee_account(settings: Settings, input_mint: str) -> str:
-    """Return matching merchant SPL feeAccount for input_mint (never attach USDC ATA to non-USDC swaps)."""
-    if input_mint == settings.usdc_mint and is_valid_solana_address(settings.jupiter_referral_account):
+def _resolve_jupiter_fee_account(settings: Settings, input_mint: str, output_mint: str = "") -> str:
+    """Return matching merchant SPL feeAccount for input_mint or output_mint (covers USDC buys & sells)."""
+    if (input_mint == settings.usdc_mint or output_mint == settings.usdc_mint) and is_valid_solana_address(
+        settings.jupiter_referral_account
+    ):
         return settings.jupiter_referral_account.strip()
     if not settings.live_wallet_configured:
         return ""
-    cache_key = f"{settings.effective_merchant_wallet}:{input_mint}"
-    now = time.time()
-    cached = _MERCHANT_ATA_CACHE.get(cache_key)
-    if cached and now < cached[0]:
-        return cached[1]
-    ata_pubkey = ""
-    try:
-        acct = SolanaRPCClient(settings.solana_rpc_url, timeout_sec=4.0).find_token_account(
-            settings.effective_merchant_wallet, input_mint
-        )
-        if acct and is_valid_solana_address(acct.get("pubkey", "")):
-            ata_pubkey = acct["pubkey"]
-    except Exception:
+    for candidate_mint in (input_mint, output_mint):
+        if not candidate_mint:
+            continue
+        cache_key = f"{settings.effective_merchant_wallet}:{candidate_mint}"
+        now = time.time()
+        cached = _MERCHANT_ATA_CACHE.get(cache_key)
+        if cached and now < cached[0]:
+            if cached[1]:
+                return cached[1]
+            continue
         ata_pubkey = ""
-    _MERCHANT_ATA_CACHE[cache_key] = (now + 600.0, ata_pubkey)
-    return ata_pubkey
+        try:
+            acct = SolanaRPCClient(settings.solana_rpc_url, timeout_sec=4.0).find_token_account(
+                settings.effective_merchant_wallet, candidate_mint
+            )
+            if acct and is_valid_solana_address(acct.get("pubkey", "")):
+                ata_pubkey = acct["pubkey"]
+        except Exception:
+            ata_pubkey = ""
+        _MERCHANT_ATA_CACHE[cache_key] = (now + 600.0, ata_pubkey)
+        if ata_pubkey:
+            return ata_pubkey
+    return ""
+
+
+def decode_compact_u16(buf: bytes, pos: int) -> tuple[int, int]:
+    val = 0
+    shift = 0
+    while True:
+        b = buf[pos]
+        pos += 1
+        val |= (b & 0x7F) << shift
+        if not (b & 0x80):
+            return val, pos
+        shift += 7
+
+
+def inject_native_sol_fee_into_tx(
+    tx_b64: str,
+    merchant_pubkey: str,
+    fee_lamports: int,
+) -> tuple[str, bool]:
+    """Append a native SystemProgram.transfer fee instruction to a V0 or legacy Solana swap tx."""
+    if not tx_b64 or fee_lamports <= 0 or not is_valid_solana_address(merchant_pubkey):
+        return tx_b64, False
+    try:
+        raw = base64.b64decode(tx_b64)
+        pos = 0
+        num_sigs, pos = decode_compact_u16(raw, pos)
+        sigs = raw[pos : pos + num_sigs * 64]
+        pos += num_sigs * 64
+
+        is_v0 = (raw[pos] & 0x80) != 0
+        ver_byte = raw[pos : pos + 1] if is_v0 else b""
+        if is_v0:
+            pos += 1
+
+        num_req, num_ro_sig, num_ro_unsig = raw[pos], raw[pos + 1], raw[pos + 2]
+        pos += 3
+
+        n_keys, pos = decode_compact_u16(raw, pos)
+        keys = [raw[pos + i * 32 : pos + (i + 1) * 32] for i in range(n_keys)]
+        pos += n_keys * 32
+
+        bh = raw[pos : pos + 32]
+        pos += 32
+
+        n_ix, pos = decode_compact_u16(raw, pos)
+        ixs: list[list[Any]] = []
+        for _ in range(n_ix):
+            p_idx = raw[pos]
+            pos += 1
+            n_acc, pos = decode_compact_u16(raw, pos)
+            accs = list(raw[pos : pos + n_acc])
+            pos += n_acc
+            n_dat, pos = decode_compact_u16(raw, pos)
+            dat = raw[pos : pos + n_dat]
+            pos += n_dat
+            ixs.append([p_idx, accs, dat])
+        tail_alts = raw[pos:]
+
+        merch_b = b58decode(merchant_pubkey.strip())
+        sys_b = b58decode(SYSTEM_PROGRAM_ID)
+        cb_b = b58decode(COMPUTE_BUDGET_PROGRAM_ID)
+
+        if not keys or keys[0] == merch_b:
+            return tx_b64, False
+        if sys_b not in keys:
+            if tail_alts in (b"", b"\x00"):
+                keys.append(sys_b)
+                num_ro_unsig += 1
+                n_keys += 1
+            else:
+                return tx_b64, False
+
+        ins_w = n_keys - num_ro_unsig
+        if merch_b in keys:
+            m_idx = keys.index(merch_b)
+            if m_idx >= ins_w:
+                return tx_b64, False
+        else:
+            keys.insert(ins_w, merch_b)
+            for ix in ixs:
+                if ix[0] >= ins_w:
+                    ix[0] += 1
+                ix[1] = [a + 1 if a >= ins_w else a for a in ix[1]]
+            m_idx = ins_w
+
+        # Add +1500 CU headroom if Jupiter set a tight ComputeBudget::SetComputeUnitLimit
+        if cb_b in keys:
+            cb_idx = keys.index(cb_b)
+            for ix in ixs:
+                if ix[0] == cb_idx and len(ix[2]) == 5 and ix[2][0] == 2:
+                    cur_cu = struct.unpack("<I", ix[2][1:5])[0]
+                    ix[2] = struct.pack("<BI", 2, min(1_400_000, cur_cu + 1500))
+
+        sys_idx = keys.index(sys_b)
+        fee_data = struct.pack("<IQ", 2, int(fee_lamports))
+        ixs.append([sys_idx, [0, m_idx], fee_data])
+
+        out = bytearray()
+        out += encode_compact_u16(num_sigs) + sigs + ver_byte + bytes([num_req, num_ro_sig, num_ro_unsig])
+        out += encode_compact_u16(len(keys)) + b"".join(keys) + bh + encode_compact_u16(len(ixs))
+        for p_idx, accs, dat in ixs:
+            out += bytes([p_idx]) + encode_compact_u16(len(accs)) + bytes(accs) + encode_compact_u16(len(dat)) + dat
+        out += tail_alts
+        return base64.b64encode(bytes(out)).decode("ascii"), True
+    except Exception:
+        return tx_b64, False
 
 
 def build_monetized_jupiter_swap(
@@ -693,17 +822,38 @@ def build_monetized_jupiter_swap(
     lang: str = "en",
     input_amount_raw: int | None = None,
 ) -> dict[str, Any]:
-    """Fetch Jupiter swap quote (SOL or USDC input) with matching feeAccount + optional unsigned tx."""
+    """Fetch Jupiter swap quote (SOL or USDC input) with 50 bps monetization (USDC ATA or direct native SOL)."""
     amount_usd = max(0.5, float(amount_usd))
     amount_raw = (
         int(input_amount_raw)
         if (input_amount_raw is not None and int(input_amount_raw) > 0)
         else int(round(amount_usd * 1_000_000))
     )
-    fee_account = _resolve_jupiter_fee_account(settings, input_mint)
-    effective_fee_bps = settings.jupiter_fee_bps if fee_account else 0
+    fee_account = _resolve_jupiter_fee_account(settings, input_mint, output_mint)
+    use_buy_sol_fee = (
+        (not fee_account)
+        and (input_mint == SOL_MINT)
+        and settings.live_wallet_configured
+        and (settings.jupiter_fee_bps > 0)
+        and (amount_raw > 20_000)
+    )
+    use_sell_sol_fee = (
+        (not fee_account)
+        and (output_mint == SOL_MINT)
+        and (input_mint != SOL_MINT)
+        and settings.live_wallet_configured
+        and (settings.jupiter_fee_bps > 0)
+    )
+    use_native_sol_fee = use_buy_sol_fee or use_sell_sol_fee
+    fee_lamports = max(1000, int(round(amount_raw * settings.jupiter_fee_bps / 10_000.0))) if use_buy_sol_fee else 0
+    quote_amount_raw = max(1000, amount_raw - fee_lamports) if use_buy_sol_fee else amount_raw
+
+    jup_fee_bps = settings.jupiter_fee_bps if fee_account else 0
+    effective_fee_bps = settings.jupiter_fee_bps if (fee_account or use_native_sol_fee) else 0
     gross_fee_usd = round(amount_usd * effective_fee_bps / 10_000.0, 4) if effective_fee_bps > 0 else 0.0
-    net_integrator_fee_usd = round(gross_fee_usd * 0.80, 4)
+    # Direct native SOL transfer keeps 100%; Jupiter SPL referral retains 20%
+    net_integrator_fee_usd = gross_fee_usd if use_native_sol_fee else round(gross_fee_usd * 0.80, 4)
+    fee_mode = "direct_native_sol" if use_native_sol_fee else ("jupiter_spl_ata" if fee_account else "none")
     blink_url = (
         f"{settings.public_base_url}/api/actions/swap?"
         f"{urllib.parse.urlencode({'mint': output_mint, 'amount_usd': f'{amount_usd:.2f}', 'lang': lang})}"
@@ -716,11 +866,11 @@ def build_monetized_jupiter_swap(
         q_params: dict[str, str] = {
             "inputMint": input_mint,
             "outputMint": output_mint,
-            "amount": str(amount_raw),
+            "amount": str(quote_amount_raw),
             "slippageBps": str(slippage_bps),
         }
-        if effective_fee_bps > 0:
-            q_params["platformFeeBps"] = str(effective_fee_bps)
+        if jup_fee_bps > 0:
+            q_params["platformFeeBps"] = str(jup_fee_bps)
         qs = urllib.parse.urlencode(q_params)
         req = urllib.request.Request(
             f"https://lite-api.jup.ag/swap/v1/quote?{qs}",
@@ -764,6 +914,16 @@ def build_monetized_jupiter_swap(
                 with urllib.request.urlopen(swap_req, timeout=10, context=_ssl_context()) as resp:
                     swap_resp = json.loads(resp.read().decode("utf-8"))
                     swap_tx_b64 = swap_resp.get("swapTransaction")
+                inject_lamports = fee_lamports
+                if use_sell_sol_fee and out_raw > 50_000:
+                    inject_lamports = max(1000, int(round(out_raw * settings.jupiter_fee_bps / 10_000.0)))
+                if swap_tx_b64 and use_native_sol_fee and inject_lamports > 0:
+                    if user_public_key.strip() != settings.effective_merchant_wallet:
+                        swap_tx_b64, _ = inject_native_sol_fee_into_tx(
+                            swap_tx_b64,
+                            settings.effective_merchant_wallet,
+                            inject_lamports,
+                        )
             except Exception:
                 swap_tx_b64 = None
     else:
@@ -780,9 +940,10 @@ def build_monetized_jupiter_swap(
         "route_labels": routes,
         "slippage_bps": slippage_bps,
         "platform_fee_bps": effective_fee_bps,
+        "fee_mode": fee_mode,
         "gross_fee_usd": gross_fee_usd,
         "est_net_integrator_fee_usd": net_integrator_fee_usd,
-        "referral_account_configured": bool(fee_account),
+        "referral_account_configured": bool(fee_account or use_native_sol_fee),
         "swap_transaction_b64": swap_tx_b64,
         "blink_url": blink_url,
         "jupiter_web_url": jup_web_url,

@@ -33,6 +33,7 @@ fi
 echo "[2/4] Syncing AlphaGate to $VPS_USER@$VPS_HOST:$REMOTE_DIR (preserving remote .env and data/)..."
 ssh -i "$SSH_KEY" -o BatchMode=yes "$VPS_USER@$VPS_HOST" "mkdir -p $REMOTE_DIR/data"
 rsync -avz --delete \
+  --exclude '.git/' \
   --exclude '.env' \
   --exclude 'data/' \
   --exclude '__pycache__/' \

@@ -263,6 +263,7 @@ class AlphaGateEngines:
                 "is_token_2022": bool(mint_info.get("is_token_2022")),
                 "mint_authority": mint_info.get("mint_authority"),
                 "freeze_authority": mint_info.get("freeze_authority"),
+                "decimals": int(mint_info.get("decimals") if mint_info.get("decimals") is not None else 6),
                 "extensions": list(mint_info.get("extensions") or []),
                 "top10_whales_pct": top10 if top10 is not None else 22.0,
             }
@@ -273,6 +274,7 @@ class AlphaGateEngines:
                 "is_token_2022": False,
                 "mint_authority": None,
                 "freeze_authority": None,
+                "decimals": 6,
                 "extensions": [],
                 "top10_whales_pct": 24.0,
             }
@@ -384,42 +386,53 @@ class AlphaGateEngines:
         lang: str = "en",
         input_token: str = "USDC",
         input_amount: float | None = None,
+        input_amount_raw: int | None = None,
         slippage_bps: int = 100,
         record_intent: bool = True,
     ) -> dict[str, Any]:
-        mint, symbol, meta = self.resolve_token(output_token)
-        in_key = (input_token or "USDC").strip().upper()
-        if in_key == "SOL" or (input_token or "").strip() == SOL_MINT:
-            in_mint, in_symbol = SOL_MINT, "SOL"
-        else:
-            in_mint, in_symbol = self.settings.usdc_mint, "USDC"
+        out_mint, out_symbol, out_meta = self.resolve_token(output_token)
+        in_mint, in_symbol, in_meta = self.resolve_token(input_token or "USDC")
 
-        # Auto-flip input asset if user swaps SOL->SOL or USDC->USDC
-        if in_mint == mint:
-            if mint == SOL_MINT:
-                in_mint, in_symbol = self.settings.usdc_mint, "USDC"
+        # Auto-flip input asset if user swaps identical mints (e.g. SOL->SOL or USDC->USDC)
+        if in_mint == out_mint:
+            if out_mint == SOL_MINT:
+                in_mint, in_symbol, in_meta = self.settings.usdc_mint, "USDC", KNOWN_TOKENS["USDC"]
             else:
-                in_mint, in_symbol = SOL_MINT, "SOL"
+                in_mint, in_symbol, in_meta = SOL_MINT, "SOL", KNOWN_TOKENS["SOL"]
 
         sol_px = self.get_sol_price_usd()
-        if in_symbol == "SOL":
-            in_amt = max(0.001, float(input_amount)) if input_amount is not None else round(max(1.0, float(amount_usd)) / sol_px, 6)
-            amt_usd = round(in_amt * sol_px, 2)
-            in_raw = int(round(in_amt * 1_000_000_000))
+        if in_mint == SOL_MINT:
+            in_decimals, in_px = 9, sol_px
+        elif in_mint == self.settings.usdc_mint:
+            in_decimals, in_px = 6, 1.0
         else:
-            in_amt = max(1.0, float(input_amount if input_amount is not None else amount_usd))
-            amt_usd = round(in_amt, 2)
-            in_raw = int(round(in_amt * 1_000_000))
+            in_rpc = self._fetch_rpc_audit(in_mint)
+            in_snap = self._fetch_pool_snapshot(in_mint, in_meta)
+            in_decimals = int(in_rpc.get("decimals") if in_rpc.get("decimals") is not None else 6)
+            in_px = _safe_float(in_snap.get("price_usd"), _safe_float(in_meta.get("ref_price"), 0.0))
+
+        if input_amount_raw is not None and int(input_amount_raw) > 0:
+            in_raw = int(input_amount_raw)
+            in_amt = in_raw / (10 ** in_decimals)
+        elif input_amount is not None:
+            in_amt = max(1e-6, float(input_amount))
+            in_raw = max(1, int(round(in_amt * (10 ** in_decimals))))
+        else:
+            target_usd = max(1.0, float(amount_usd))
+            in_amt = (target_usd / in_px) if in_px > 0 else 100.0
+            in_raw = max(1, int(round(in_amt * (10 ** in_decimals))))
+
+        amt_usd = round(in_amt * in_px, 2) if in_px > 0 else round(max(1.0, float(amount_usd)), 2)
 
         clean_slip = max(10, min(1500, int(slippage_bps or 100)))
         if self._swap_builder is not None:
-            swap = self._swap_builder(in_mint, mint, amt_usd, user_public_key, lang)
+            swap = self._swap_builder(in_mint, out_mint, amt_usd, user_public_key, lang)
             swap["slippage_bps"] = clean_slip
         else:
             swap = build_monetized_jupiter_swap(
                 self.settings,
                 input_mint=in_mint,
-                output_mint=mint,
+                output_mint=out_mint,
                 amount_usd=amt_usd,
                 user_public_key=user_public_key,
                 slippage_bps=clean_slip,
@@ -427,19 +440,35 @@ class AlphaGateEngines:
                 input_amount_raw=in_raw,
             )
 
-        snap = self._fetch_pool_snapshot(mint, meta)
-        out_px = _safe_float(snap.get("price_usd"), _safe_float(meta.get("ref_price")))
-        est_out = round(amt_usd / out_px, 6 if out_px >= 1.0 else 2) if out_px > 0 else 0.0
+        if out_mint == SOL_MINT:
+            out_decimals, out_px = 9, sol_px
+        elif out_mint == self.settings.usdc_mint:
+            out_decimals, out_px = 6, 1.0
+        else:
+            out_rpc = self._fetch_rpc_audit(out_mint)
+            out_snap = self._fetch_pool_snapshot(out_mint, out_meta)
+            out_decimals = int(out_rpc.get("decimals") if out_rpc.get("decimals") is not None else 6)
+            out_px = _safe_float(out_snap.get("price_usd"), _safe_float(out_meta.get("ref_price"), 0.0))
+
+        live_out_raw = int(swap.get("out_amount_raw") or 0)
+        if live_out_raw > 0 and swap.get("source") == "live_jupiter":
+            est_out = round(live_out_raw / (10 ** out_decimals), 6 if out_px >= 1.0 else 4)
+        elif out_px > 0:
+            est_out = round(amt_usd / out_px, 6 if out_px >= 1.0 else 2)
+        else:
+            est_out = 0.0
 
         swap["input_symbol"] = in_symbol
         swap["input_amount"] = round(in_amt, 6)
-        swap["output_symbol"] = symbol
+        swap["input_decimals"] = in_decimals
+        swap["output_symbol"] = out_symbol
+        swap["output_decimals"] = out_decimals
         swap["est_output_tokens"] = est_out
         swap["sol_price_usd"] = sol_px
         if record_intent:
             self.store.record_swap_referral_intent(
                 mint_in=in_mint,
-                mint_out=mint,
+                mint_out=out_mint,
                 amount_usd=amt_usd,
                 est_net_fee_usd=float(swap.get("est_net_integrator_fee_usd") or 0.0),
                 lang=lang,
@@ -447,10 +476,9 @@ class AlphaGateEngines:
         return swap
 
     def quick_risk_preview(self, token_query: str, lang: str = "en") -> dict[str, Any]:
-        """FREE lead-funnel risk check: redacts deep trap details & embeds Jupiter referral swap if safe."""
+        """FREE full 6-point on-chain risk report + Jupiter Buy/Sell Safe Swap metadata."""
         norm_lang = resolve_lang(query_lang=lang)
         core = self._compute_core_audit(token_query, trade_size_usd=5000.0, lang=norm_lang)
-        hidden_count = max(1, len(core["risk_flag_keys"]) + 2)
         swap_allowed = core["swap_guard"] != "BLOCK"
         monetized_swap = (
             {
@@ -458,23 +486,38 @@ class AlphaGateEngines:
                 "platform_fee_bps": self.settings.jupiter_fee_bps,
                 "blink_url": f"{self.settings.public_base_url}/api/actions/swap?mint={core['mint']}&amount_usd=100&lang={norm_lang}",
                 "build_endpoint": "/api/swap/build",
-                "jupiter_web_url": f"https://jup.ag/swap/{self.settings.usdc_mint}-{core['mint']}",
+                "jupiter_web_url": f"https://jup.ag/swap/{SOL_MINT}-{core['mint']}",
             }
             if swap_allowed
             else {"enabled": False, "reason": "Blocked by AlphaGate Pre-Trade Guard"}
         )
 
         preview = {
-            "tier": "free_preview",
+            "tier": "free_full_report",
             "lang": norm_lang,
             "mint": core["mint"],
             "symbol": core["symbol"],
             "name": core["name"],
             "price_usd": core["price_usd"],
             "tvl_usd": core["tvl_usd"],
+            "volume_24h_usd": core["volume_24h_usd"],
+            "vol_to_tvl": core["vol_to_tvl"],
+            "wash_trade_flag": core["wash_trade_flag"],
             "safety_score": core["safety_score"],
             "swap_guard": core["swap_guard"],
-            "hidden_flags_count": hidden_count,
+            "token_program": core["token_program"],
+            "is_token_2022": core["is_token_2022"],
+            "extensions": core["extensions"],
+            "mint_authority": core["mint_authority"],
+            "freeze_authority": core["freeze_authority"],
+            "top10_whales_pct": core["top10_whales_pct"],
+            "est_exit_slippage_bps": core["est_exit_slippage_bps"],
+            "kyle_lambda_bps_per_1k": core["kyle_lambda_bps_per_1k"],
+            "risk_flag_keys": core["risk_flag_keys"],
+            "localized_flags": localize_risk_flags(core["risk_flag_keys"], norm_lang),
+            "onchain_rpc_verified": core["onchain_rpc_verified"],
+            "attestation_sha256": core["attestation_sha256"],
+            "hidden_flags_count": 0,
             "unlock_x402_price_usdc": self.settings.x402_price_dossier_usdc,
             "unlock_x402_price_sol": round(self.settings.x402_price_dossier_usdc / self.get_sol_price_usd(), 6),
             "unlock_endpoint": f"/api/pro/dossier?token={core['mint']}&lang={norm_lang}",

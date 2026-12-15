@@ -9,10 +9,6 @@
   let walletPubkey = "";
   let activeTokenMint = "";
   let spotlightList = [];
-  let cachedSolPrice = 195.0;
-  let currentMode = (window.location.hash === "#pro" || window.location.hash === "#keys")
-    ? "pro"
-    : (localStorage.getItem("alphagate_mode") || "simple");
 
   const $ = (id) => document.getElementById(id);
 
@@ -39,15 +35,6 @@
     return `$${num.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
   }
 
-  function setMode(mode) {
-    currentMode = mode === "pro" ? "pro" : "simple";
-    localStorage.setItem("alphagate_mode", currentMode);
-    $("view-simple").classList.toggle("hidden", currentMode !== "simple");
-    $("view-pro").classList.toggle("hidden", currentMode !== "pro");
-    $("mode-simple-btn").classList.toggle("active", currentMode === "simple");
-    $("mode-pro-btn").classList.toggle("active", currentMode === "pro");
-  }
-
   function getPhantom() {
     const p = window.phantom?.solana || window.solana;
     return p && p.isPhantom ? p : null;
@@ -55,249 +42,16 @@
 
   async function connectPhantom() {
     const provider = getPhantom();
-    if (!provider) {
-      alert("Phantom wallet not detected. Install Phantom extension or paste a Solana USDC transaction signature.");
-      return null;
-    }
+    if (!provider) return null;
     const resp = await provider.connect();
     walletPubkey = resp.publicKey.toString();
     $("btn-connect-wallet").textContent = `👻 ${walletPubkey.slice(0, 4)}...${walletPubkey.slice(-4)}`;
     return { provider, pubkey: walletPubkey };
   }
 
-  async function payWithPhantom(plan, currency, statusEl) {
-    const cur = (currency || "SOL").toUpperCase();
-    const conn = await connectPhantom();
-    if (!conn) return null;
-    if (statusEl) statusEl.textContent = `Building Solana ${cur} transaction...`;
-    const txRes = await fetch("/api/pay/build-tx", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ plan, currency: cur, payer: conn.pubkey }),
-    });
-    const txData = await txRes.json();
-    if (!txData.transaction) {
-      if (statusEl) {
-        const amtText = cur === "SOL"
-          ? `${esc(txData.amount_sol)} SOL (~$${esc(txData.amount_usdc)})`
-          : `${esc(txData.amount_usdc)} USDC`;
-        statusEl.innerHTML = `Send <strong>${amtText}</strong> to <code>${esc(txData.recipient)}</code>`;
-      }
-      return null;
-    }
-    const approveAmt = cur === "SOL"
-      ? `${txData.amount_sol} SOL (~$${txData.amount_usdc})`
-      : `${txData.amount_usdc} USDC`;
-    if (statusEl) statusEl.textContent = `Please approve ${approveAmt} in Phantom...`;
-    const { Transaction } = await import("https://esm.sh/@solana/web3.js@1.95.8");
-    const rawBytes = Uint8Array.from(atob(txData.transaction), (c) => c.charCodeAt(0));
-    const tx = Transaction.from(rawBytes);
-    const signed = await conn.provider.signAndSendTransaction(tx);
-    const sig = signed.signature;
-    if (statusEl) statusEl.textContent = `Submitted (${sig.slice(0, 10)}...). Confirming on Solana...`;
-    return sig;
-  }
-
-  function authHeaders(extraSig = "") {
-    const k = ($("active-api-key")?.value || "").trim();
-    const h = { "X-AlphaGate-Lang": currentLang };
-    if (k) h["Authorization"] = `Bearer ${k}`;
-    if (extraSig) h["X-Payment-Signature"] = extraSig;
-    return h;
-  }
-
-  // Friendly inline payment prompt (supports direct Native SOL or USDC via Phantom)
-  function renderFriendlyPaywall(container, title, url, plan, priceUsdc, data, onUnlocked) {
-    const uid = `pay-${Math.random().toString(36).slice(2, 8)}`;
-    const payTo = data?.accepts?.[0]?.payTo || "";
-    const solAccept = (data?.accepts || []).find((a) => a?.extra?.symbol === "SOL");
-    const solAmt = solAccept?.extra?.priceSol
-      ? Number(solAccept.extra.priceSol).toFixed(4)
-      : (Number(priceUsdc || 1) / Math.max(20, cachedSolPrice)).toFixed(4);
-    container.classList.remove("hidden");
-    container.innerHTML = `
-      <div class="pay-box">
-        <div class="card-head" style="margin-bottom:8px">
-          <strong>⚡ ${esc(title)}</strong>
-          <span class="chip warn">${esc(priceUsdc)} USDC / ~${esc(solAmt)} SOL</span>
-        </div>
-        <p class="muted" style="margin:0 0 12px">One-time micro-payment — pay directly in native <strong>SOL</strong> or <strong>USDC</strong>, unlocks instantly without subscription.</p>
-        <div class="row">
-          <button class="btn primary" id="${uid}-phantom-sol" type="button">⚡ Phantom 直接俾 ~${esc(solAmt)} SOL 解鎖</button>
-          <button class="btn accent" id="${uid}-phantom-usdc" type="button">💵 Phantom 俾 ${esc(priceUsdc)} USDC 解鎖</button>
-        </div>
-        <div id="${uid}-status" class="muted mt-12"></div>
-        <details>
-          <summary>已轉帳（SOL 或 USDC 均可）或使用其他銀包？貼上交易編號 / 查看 x402 開發者帳單</summary>
-          <p class="muted" style="margin:8px 0">收款地址 (直接轉 SOL 或 Solana USDC 均可): <code>${esc(payTo)}</code></p>
-          <div class="row">
-            <input id="${uid}-sig" type="text" placeholder="Paste Solana SOL or USDC tx signature..." />
-            <button class="btn accent small" id="${uid}-verify" type="button">Verify &amp; Unlock</button>
-          </div>
-          <pre class="codebox">${esc(JSON.stringify(data, null, 2))}</pre>
-        </details>
-      </div>
-    `;
-
-    const tryUnlock = async (sig) => {
-      const st = $(`${uid}-status`);
-      for (let i = 0; i < 8; i++) {
-        const r = await fetch(url, { headers: authHeaders(sig) });
-        const j = await r.json();
-        if (r.status === 200) {
-          onUnlocked(j);
-          loadHealth();
-          return;
-        }
-        if (st) st.textContent = `Confirming on Solana (${i + 1}/8): ${j.error || "waiting..."}`;
-        await new Promise((ok) => setTimeout(ok, 2000));
-      }
-    };
-
-    $(`${uid}-phantom-sol`).onclick = async () => {
-      try {
-        const sig = await payWithPhantom(plan, "SOL", $(`${uid}-status`));
-        if (sig) await tryUnlock(sig);
-      } catch (err) {
-        $(`${uid}-status`).textContent = `Phantom: ${err.message}`;
-      }
-    };
-    $(`${uid}-phantom-usdc`).onclick = async () => {
-      try {
-        const sig = await payWithPhantom(plan, "USDC", $(`${uid}-status`));
-        if (sig) await tryUnlock(sig);
-      } catch (err) {
-        $(`${uid}-status`).textContent = `Phantom: ${err.message}`;
-      }
-    };
-    $(`${uid}-verify`).onclick = async () => {
-      const sig = ($(`${uid}-sig`).value || "").trim();
-      if (sig) await tryUnlock(sig);
-    };
-  }
-
-  // Clean visual dossier card (no intimidating raw JSON wall!)
-  function renderUnlockedDossier(container, d) {
-    const cls = (d.swap_guard || "WARN").toLowerCase();
-    const mintStatus = d.mint_authority ? "⚠️ Active" : "✅ Revoked";
-    const freezeStatus = d.freeze_authority ? "⚠️ Active" : "✅ Revoked";
-    const washStatus = d.wash_trade_flag ? "⚠️ Suspicious" : "✅ Clean";
-    const extList = (d.extensions && d.extensions.length) ? d.extensions.join(", ") : "None";
-    const flagsHtml = (d.localized_flags && d.localized_flags.length)
-      ? `<ul class="clean-list">${d.localized_flags.map((f) => `<li>⚠️ ${esc(f)}</li>`).join("")}</ul>`
-      : `<p style="color:var(--primary);font-weight:700">✅ No critical Token-2022 or liquidity trap flags detected.</p>`;
-
-    container.classList.remove("hidden");
-    container.innerHTML = `
-      <div class="card-head">
-        <h3>🔓 ${esc(d.symbol)} Full Security Dossier</h3>
-        <span class="chip ${cls}">${esc(d.swap_guard)} · ${esc(d.safety_score)}/100</span>
-      </div>
-      <p>${esc(d.localized_summary)}</p>
-      <div class="check-grid">
-        <div class="check-item"><small>Token Program</small><strong>${esc(d.token_program || "spl-token")}</strong></div>
-        <div class="check-item"><small>Mint Authority</small><strong>${mintStatus}</strong></div>
-        <div class="check-item"><small>Freeze Authority</small><strong>${freezeStatus}</strong></div>
-        <div class="check-item"><small>Top-10 Whales</small><strong>${esc(d.top10_whales_pct)}%</strong></div>
-        <div class="check-item"><small>Wash Volume Check</small><strong>${washStatus}</strong></div>
-        <div class="check-item"><small>Est. Exit Slippage</small><strong>${(Number(d.est_exit_slippage_bps || 0) / 100).toFixed(2)}%</strong></div>
-      </div>
-      <p class="muted">Token-2022 Extensions: <code>${esc(extList)}</code> · SHA-256 Proof: <code>${esc(String(d.attestation_sha256 || "").slice(0, 16))}...</code></p>
-      ${flagsHtml}
-      ${d.swap_guard !== "BLOCK" ? `<div class="row mt-12"><button class="btn primary" id="btn-dossier-jump-swap" type="button">👻 ${esc((uiStrings?.btn_instant_swap_tpl || "Instant Swap {symbol} with Phantom").replace("{symbol}", d.symbol))}</button></div>` : ""}
-      <details><summary>View Raw Attested JSON</summary><pre class="codebox">${esc(JSON.stringify(d, null, 2))}</pre></details>
-    `;
-    const jumpSwap = $("btn-dossier-jump-swap");
-    if (jumpSwap) {
-      jumpSwap.onclick = () => {
-        const directBtn = $("btn-direct-swap");
-        if (directBtn) {
-          directBtn.scrollIntoView({ behavior: "smooth", block: "center" });
-          directBtn.click();
-        }
-      };
-    }
-  }
-
-  function renderPqCardHtml(item) {
-    const roiPill = item.roi_pct
-      ? `<span class="pq-roi-badge">${esc(item.roi_pct)} ROI</span>`
-      : `<span class="chip">${esc(item.price_flow)}</span>`;
-    const pickHtml = item.pick ? `<span class="pq-pick">🎯 ${esc(item.pick)}</span>` : "";
-    return `
-      <div class="pq-card">
-        <div class="pq-top">
-          <span class="chip allow">${esc(item.strategy_label || item.strategy)}</span>
-          <div style="display:flex;align-items:center;gap:6px">
-            ${roiPill}
-            <span class="muted" style="font-size:0.76rem">${esc(item.time_bucket || "")}</span>
-          </div>
-        </div>
-        <div class="pq-market">${esc(item.market || item.localized_headline)}</div>
-        <div class="pq-meta">
-          ${pickHtml}
-          <span>${esc(item.price_flow)}</span>
-        </div>
-        <div class="muted" style="font-size:0.83rem">${esc(item.thesis || "")}</div>
-      </div>
-    `;
-  }
-
-  function renderUnlockedPolyquant(container, data) {
-    const rows = (data.live_signals || []).map(renderPqCardHtml).join("");
-    container.classList.remove("hidden");
-    container.innerHTML = `
-      <div class="card-head" style="margin-bottom:10px">
-        <strong>🔓 Live Whale &amp; Weather Feed</strong>
-        <span class="chip allow">${esc(data.live_signals_count)} Signals</span>
-      </div>
-      ${rows || '<div class="muted">No active signals right now.</div>'}
-      <details><summary>View Raw JSON</summary><pre class="codebox">${esc(JSON.stringify(data, null, 2))}</pre></details>
-    `;
-  }
-
-  function renderUnlockedRwa(container, data) {
-    const rows = (data.assets || [])
-      .map((a) => `<tr><td><strong>${esc(a.symbol)}</strong></td><td>${fmtPrice(a.dex_price_usd)} / ${fmtPrice(a.wall_street_ref_usd)}</td><td>${esc(a.spread_bps)} bps</td><td><span class="chip">${esc(a.signal)}</span></td></tr>`)
-      .join("");
-    container.classList.remove("hidden");
-    container.innerHTML = `
-      <table><thead><tr><th>Asset</th><th>DEX / Spot</th><th>Spread</th><th>Signal</th></tr></thead><tbody>${rows}</tbody></table>
-      <details><summary>View Raw JSON</summary><pre class="codebox">${esc(JSON.stringify(data, null, 2))}</pre></details>
-    `;
-  }
-
-  function renderUnlockedClmm(container, data) {
-    const best = data.optimal_range?.range_label || "";
-    const rows = (data.frontier || [])
-      .map((f) => {
-        const isBest = f.range_label === best;
-        return `<tr class="${isBest ? "highlight-row" : ""}">
-          <td><strong>${esc(f.range_label)}</strong> ${isBest ? '<span class="chip allow">⭐ Optimal</span>' : ""}</td>
-          <td>${esc(f.survival_7d_pct)}%</td>
-          <td>${esc(f.fee_boost_x)}x</td>
-          <td>$${esc(f.est_7d_fee_usd)}</td>
-          <td>-$${esc(f.est_7d_il_usd)}</td>
-          <td><strong>$${esc(f.est_7d_net_usd)}</strong></td>
-        </tr>`;
-      })
-      .join("");
-    container.innerHTML = `
-      <p class="muted" style="margin-top:0">${esc(data.symbol)} · Capital: $${esc(data.capital_usd)} · Ann. Vol: ${esc(data.annualized_vol_pct)}%</p>
-      <table><thead><tr><th>Range Width</th><th>7d Survival</th><th>Fee Boost</th><th>Est. 7d Fee</th><th>Est. 7d IL</th><th>Est. 7d Net</th></tr></thead><tbody>${rows}</tbody></table>
-      <details><summary>View Raw JSON</summary><pre class="codebox">${esc(JSON.stringify(data, null, 2))}</pre></details>
-    `;
-  }
-
-  async function loadHealth() {
-    const res = await fetch("/api/health");
-    const data = await res.json();
-    if (!data.live_wallet_configured) $("wallet-warn").classList.remove("hidden");
-    renderSeoAndMcp(data);
-  }
-
   function renderSpotlightChips(tokens, activeMint = "") {
     const chips = $("quick-chips");
+    if (!chips) return;
     chips.innerHTML = "";
     (tokens || []).forEach((tok) => {
       const btn = document.createElement("span");
@@ -320,22 +74,14 @@
     const res = await fetch(`/api/i18n?lang=${encodeURIComponent(lang)}`);
     uiStrings = await res.json();
 
-    $("mode-simple-btn").textContent = uiStrings.mode_simple || "🌱 Simple";
-    $("mode-pro-btn").textContent = uiStrings.mode_pro || "⚙️ Pro / API";
     if (!walletPubkey) $("btn-connect-wallet").textContent = uiStrings.connect_wallet || "👻 Connect Phantom";
     $("simple-hero-title").textContent = uiStrings.simple_hero_title || uiStrings.hero_title;
     $("simple-hero-sub").textContent = uiStrings.simple_hero_sub || uiStrings.hero_sub;
     $("token-input").placeholder = uiStrings.search_placeholder || "Paste any new Solana coin mint address...";
-    if ($("hot-coins-label")) $("hot-coins-label").textContent = uiStrings.hot_new_coins_label || "🔥 Live New & Trending Coins (1-Click Check):";
+    if ($("hot-coins-label")) {
+      $("hot-coins-label").textContent = uiStrings.hot_new_coins_label || "🔥 Live New & Trending Coins (1-Click Check):";
+    }
     $("btn-scan").textContent = `🔍 ${uiStrings.cta_scan}`;
-    $("whales-card-title").textContent = uiStrings.whales_card_title;
-    $("whales-private-note").textContent = uiStrings.whales_private_note || "";
-    $("rwa-card-title").textContent = uiStrings.rwa_card_title;
-    $("brand-tagline").textContent = uiStrings.brand_tagline;
-    $("tab-btn-keys").textContent = uiStrings.tab_keys;
-    $("tab-btn-growth").textContent = uiStrings.tab_growth;
-    $("btn-build-credits").textContent = `⚡ ${uiStrings.cta_buy_credits}`;
-    $("btn-build-pro").textContent = `⚡ ${uiStrings.cta_buy_pro}`;
 
     const sel = $("lang-select");
     sel.innerHTML = "";
@@ -348,12 +94,20 @@
     });
   }
 
+  async function loadTrendingSpotlight() {
+    const res = await fetch(`/api/seo/trending?lang=${encodeURIComponent(currentLang)}`);
+    const data = await res.json();
+    spotlightList = data.spotlight_tokens || [];
+    renderSpotlightChips(spotlightList, activeTokenMint);
+    return data;
+  }
+
   async function runQuickAudit(explicitQuery = "", isAuto = false) {
     const typed = ($("token-input").value || "").trim();
     const token = (explicitQuery || activeTokenMint || typed).trim();
     const box = $("guard-result");
-    $("dossier-result").classList.add("hidden");
     box.classList.remove("hidden");
+    box.classList.remove("review-host");
     box.innerHTML = `<div class="muted">🔍 Checking ${esc(token || "trending Solana coin")} on Solana...</div>`;
 
     const autoQs = isAuto ? "&auto=1" : "";
@@ -373,110 +127,246 @@
     const guard = data.swap_guard || "WARN";
     const cls = guard.toLowerCase();
     const verdictText = uiStrings?.verdict?.[guard] || guard;
-    const swap = data.monetized_swap || {};
-    const bullets = (uiStrings?.deep_box_bullets || [])
-      .map((b) => `<li>✓ ${esc(b)}</li>`)
-      .join("");
+    const isBlocked = guard === "BLOCK";
+    const isNonTransferable = (data.risk_flag_keys || []).includes("non_transferable");
 
-    const defaultPayCur = String(data.symbol || "").toUpperCase() === "SOL" ? "USDC" : "SOL";
-    const defaultAmt = defaultPayCur === "SOL" ? "0.1" : "100";
+    const mintStatus = data.mint_authority ? (uiStrings?.status_active || "⚠️ Active") : (uiStrings?.status_revoked || "✅ Revoked");
+    const freezeStatus = data.freeze_authority ? (uiStrings?.status_active || "⚠️ Active") : (uiStrings?.status_revoked || "✅ Revoked");
+    const washStatus = data.wash_trade_flag ? (uiStrings?.status_warn || "⚠️ Suspicious") : (uiStrings?.status_clean || "✅ Clean");
+    const slipPct = (Number(data.est_exit_slippage_bps || 0) / 100).toFixed(2);
+    const extList = (data.extensions && data.extensions.length) ? data.extensions.join(", ") : "None";
+    const flagsHtml = (data.localized_flags && data.localized_flags.length)
+      ? `<ul class="clean-list" style="margin-top:10px">${data.localized_flags.map((f) => `<li>⚠️ ${esc(f)}</li>`).join("")}</ul>`
+      : `<p style="color:var(--primary);font-weight:700;margin:10px 0 0">${esc(uiStrings?.no_traps_msg || "✅ No critical traps detected.")}</p>`;
+
+    const buyTabLbl = (uiStrings?.tab_buy_tpl || "🟢 Buy {symbol}").replace("{symbol}", data.symbol);
+    const sellTabLbl = uiStrings?.tab_sell_tpl || "🏃 Sell / Exit";
+    const shareBtnLbl = uiStrings?.btn_share_report || "📋 Copy Safety Card (TG/X)";
+
+    const defaultSide = isBlocked && !isNonTransferable ? "SELL" : "BUY";
+    const defaultCur = String(data.symbol || "").toUpperCase() === "SOL" ? "USDC" : "SOL";
     const defaultSlip = Number(data.tvl_usd || 0) < 200000 ? 250 : 100;
-    const directTitle = (uiStrings?.direct_swap_title_tpl || "⚡ Direct Swap {symbol}").replace("{symbol}", data.symbol);
-    const instantBtnLbl = (uiStrings?.btn_instant_swap_tpl || "👻 Instant Swap {symbol} with Phantom").replace("{symbol}", data.symbol);
-    const solLabel = uiStrings?.pay_with_sol || "◎ Pay SOL";
-    const usdcLabel = uiStrings?.pay_with_usdc || "💵 Pay USDC";
-    const slipLabel = uiStrings?.slippage_lbl || "Slippage";
-    const jupFallbackLbl = uiStrings?.open_jup_fallback || "↗ Or open on Jupiter";
 
-    const swapActionHtml = swap.enabled
-      ? `
-        <div class="sub-card">
-          <h4>${esc(directTitle)}</h4>
-          <div class="swap-toggle-row">
-            <div class="swap-pills" id="swap-cur-pills">
-              <button class="mini-pill${defaultPayCur === "SOL" ? " active" : ""}" data-cur="SOL" type="button">${esc(solLabel)}</button>
-              <button class="mini-pill${defaultPayCur === "USDC" ? " active" : ""}" data-cur="USDC" type="button">${esc(usdcLabel)}</button>
-            </div>
-            <div class="swap-pills" id="swap-slip-pills" title="${esc(slipLabel)}">
-              <button class="mini-pill${defaultSlip === 50 ? " active" : ""}" data-slip="50" type="button">0.5%</button>
-              <button class="mini-pill${defaultSlip === 100 ? " active" : ""}" data-slip="100" type="button">1%</button>
-              <button class="mini-pill${defaultSlip === 250 ? " active" : ""}" data-slip="250" type="button">2.5%</button>
-            </div>
-          </div>
-          <div class="row" style="margin-bottom:8px">
-            <input id="swap-amt-input" type="number" value="${defaultAmt}" min="0.01" step="any" style="max-width:140px;font-weight:700" />
-            <span id="swap-cur-badge" class="chip">${defaultPayCur}</span>
-            <div class="swap-pills" id="swap-preset-pills"></div>
-          </div>
-          <div id="swap-live-preview" class="swap-est-box">⏳ Calculating live Jupiter route...</div>
-          <button class="btn primary full" id="btn-direct-swap" type="button">${esc(instantBtnLbl)}</button>
-          <div id="swap-status-box" class="muted mt-12 hidden"></div>
-          <div class="swap-fallback-row">
-            <span>Jupiter Protected Router</span>
-            <a id="swap-jup-link" href="${esc(swap.jupiter_web_url || "https://jup.ag")}" target="_blank" rel="noopener">${esc(jupFallbackLbl)}</a>
-          </div>
-        </div>
-      `
-      : `
-        <div class="sub-card" style="border-color:rgba(239,68,68,0.5)">
-          <h4 style="color:var(--danger)">🚨 ${esc(verdictText)}</h4>
-          <p class="muted" style="margin:0">${esc(uiStrings?.block_no_swap || "Swap disabled due to high risk.")}</p>
-        </div>
-      `;
-
+    box.classList.add("review-host");
     box.innerHTML = `
-      <div class="verdict-banner ${cls}">
-        <div>
-          <span class="chip ${cls}">${esc(verdictText)}</span>
-          <h2 style="margin:6px 0 2px">${esc(data.symbol)} <span class="muted" style="font-size:0.95rem;font-weight:500">(${esc(data.name)})</span></h2>
+      <div class="review-swap-grid">
+        <div class="card review-main-card">
+          <div class="verdict-banner ${cls}">
+            <div>
+              <span class="chip ${cls}">${esc(verdictText)}</span>
+              <h2 style="margin:6px 0 2px">${esc(data.symbol)} <span class="muted" style="font-size:0.95rem;font-weight:500">(${esc(data.name)})</span></h2>
+            </div>
+            <div style="text-align:right">
+              <div class="score-big">${esc(data.safety_score)}<span style="font-size:1rem;color:var(--muted)"> / 100</span></div>
+            </div>
+          </div>
+
+          <div class="ext-bar">
+            <div class="swap-pills">
+              <a class="mini-pill" href="https://dexscreener.com/solana/${encodeURIComponent(data.mint)}" target="_blank" rel="noopener">📊 DexScreener</a>
+              <a class="mini-pill" href="https://solscan.io/token/${encodeURIComponent(data.mint)}" target="_blank" rel="noopener">🔎 Solscan</a>
+              <button class="mini-pill" id="btn-copy-mint" type="button">📋 ${esc(data.mint.slice(0, 4))}...${esc(data.mint.slice(-4))}</button>
+            </div>
+            <button class="btn secondary small" id="btn-share-card" type="button">${esc(shareBtnLbl)}</button>
+          </div>
+
+          <div class="metrics-3">
+            <div class="metric-box"><small>${esc(uiStrings?.lbl_price || "Price")}</small><strong>${fmtPrice(data.price_usd)}</strong></div>
+            <div class="metric-box"><small>${esc(uiStrings?.lbl_liquidity || "Liquidity")}</small><strong>${fmtUsd(data.tvl_usd)}</strong></div>
+            <div class="metric-box"><small>${esc(uiStrings?.lbl_vol24 || "24h Volume")}</small><strong>${fmtUsd(data.volume_24h_usd)}</strong></div>
+          </div>
+
+          <div class="check-grid">
+            <div class="check-item"><small>${esc(uiStrings?.chk_program || "Token Program")}</small><strong>${esc(data.token_program || "spl-token")}</strong></div>
+            <div class="check-item"><small>${esc(uiStrings?.chk_mint_auth || "Mint Authority")}</small><strong>${esc(mintStatus)}</strong></div>
+            <div class="check-item"><small>${esc(uiStrings?.chk_freeze_auth || "Freeze Authority")}</small><strong>${esc(freezeStatus)}</strong></div>
+            <div class="check-item"><small>${esc(uiStrings?.chk_whales || "Top-10 Whales")}</small><strong>${esc(data.top10_whales_pct)}%</strong></div>
+            <div class="check-item"><small>${esc(uiStrings?.chk_wash || "Wash Volume")}</small><strong>${esc(washStatus)}</strong></div>
+            <div class="check-item"><small>${esc(uiStrings?.chk_slippage || "Exit Slippage ($5K)")}</small><strong>${esc(slipPct)}%</strong></div>
+          </div>
+
+          ${data.is_token_2022 ? `<p class="muted" style="margin:6px 0 0">Token-2022 Extensions: <code>${esc(extList)}</code></p>` : ""}
+          ${flagsHtml}
         </div>
-        <div style="text-align:right">
-          <div class="score-big">${esc(data.safety_score)}<span style="font-size:1rem;color:var(--muted)"> / 100</span></div>
-        </div>
-      </div>
 
-      <div class="metrics-3">
-        <div class="metric-box"><small>${esc(uiStrings?.lbl_price || "Price")}</small><strong>${fmtPrice(data.price_usd)}</strong></div>
-        <div class="metric-box"><small>${esc(uiStrings?.lbl_liquidity || "Liquidity")}</small><strong>${fmtUsd(data.tvl_usd)}</strong></div>
-        <div class="metric-box"><small>${esc(uiStrings?.lbl_verdict || "Verdict")}</small><strong>${esc(verdictText)}</strong></div>
-      </div>
-
-      <p style="margin:0 0 16px">${esc(data.localized_summary)}</p>
-
-      <div class="grid-2">
-        ${swapActionHtml}
-        <div class="sub-card">
-          <h4>${esc(uiStrings?.deep_box_title || "Deep Audit (1 USDC / SOL)")}</h4>
-          <ul class="clean-list">${bullets}</ul>
-          <button class="btn accent full" id="btn-unlock-dossier-inline" type="button">🔓 ${esc(uiStrings?.cta_unlock_x402 || "Unlock Full Dossier (1 USDC / SOL)")}</button>
+        <div class="card swap-side-card" id="swap-side-card">
+          <div class="side-tabs">
+            <button class="side-tab${defaultSide === "BUY" ? " active-buy" : ""}" id="tab-swap-buy" type="button">${esc(buyTabLbl)}</button>
+            <button class="side-tab${defaultSide === "SELL" ? " active-sell" : ""}" id="tab-swap-sell" type="button">${esc(sellTabLbl)}</button>
+          </div>
+          <div id="swap-side-body"></div>
         </div>
       </div>
     `;
 
-    $("btn-unlock-dossier-inline").onclick = unlockDossier;
+    // 1-Click Copy Mint
+    $("btn-copy-mint").onclick = async (ev) => {
+      try {
+        await navigator.clipboard.writeText(data.mint);
+        const orig = ev.target.textContent;
+        ev.target.textContent = "✅ Copied";
+        setTimeout(() => { ev.target.textContent = orig; }, 1400);
+      } catch (_e) {}
+    };
 
-    const directSwapBtn = $("btn-direct-swap");
-    if (directSwapBtn) {
-      let swapCur = defaultPayCur;
-      let swapSlip = defaultSlip;
-      let quoteTimer = null;
+    // 1-Click Viral Share Card for TG / X / Discord
+    $("btn-share-card").onclick = async (ev) => {
+      const emoji = guard === "ALLOW" ? "🟢" : (guard === "WARN" ? "⚠️" : "🚨");
+      const shareUrl = `${window.location.origin}/?token=${encodeURIComponent(data.mint)}`;
+      const cardText = [
+        `${emoji} $${data.symbol} Solana On-Chain Check (${data.safety_score}/100 · ${verdictText})`,
+        `• Mint/Freeze: ${mintStatus} / ${freezeStatus} | Top-10 Whales: ${data.top10_whales_pct}%`,
+        `• TVL: ${fmtUsd(data.tvl_usd)} | 24h Vol: ${fmtUsd(data.volume_24h_usd)} | Exit Slippage: ${slipPct}%`,
+        `👉 Free Check + 1-Click Buy/Sell: ${shareUrl}`,
+      ].join("\n");
+      try {
+        await navigator.clipboard.writeText(cardText);
+        ev.target.textContent = uiStrings?.copied_toast || "✅ Copied!";
+        setTimeout(() => { ev.target.textContent = shareBtnLbl; }, 1800);
+      } catch (_e) {}
+    };
+
+    // Right-Column Two-Way Buy / Sell Direct Swap Terminal
+    let swapSide = defaultSide;
+    let swapCur = defaultCur;
+    let swapSlip = defaultSlip;
+    let sellBalanceRaw = "0";
+    let sellBalanceUi = 0;
+    let sellDecimals = 6;
+    let sellExactRawOverride = null;
+    let quoteTimer = null;
+
+    async function fetchSellBalance(forceConnect = false) {
+      if (!walletPubkey && forceConnect) {
+        const conn = await connectPhantom();
+        if (!conn) return false;
+      }
+      if (!walletPubkey) return false;
+      const balEl = $("sell-bal-text");
+      if (balEl) balEl.textContent = "⏳ Loading...";
+      try {
+        const r = await fetch(`/api/wallet/token-balance?wallet=${encodeURIComponent(walletPubkey)}&mint=${encodeURIComponent(data.mint)}`);
+        const j = await r.json();
+        if (r.ok) {
+          sellBalanceRaw = String(j.amount_raw || "0");
+          sellBalanceUi = Number(j.ui_amount || 0);
+          sellDecimals = Number(j.decimals ?? 6);
+          if (balEl) {
+            balEl.textContent = `${sellBalanceUi.toLocaleString(undefined, { maximumFractionDigits: 4 })} ${data.symbol}`;
+          }
+          return true;
+        }
+      } catch (_e) {}
+      if (balEl) balEl.textContent = `0 ${data.symbol}`;
+      return false;
+    }
+
+    function renderSwapSide() {
+      const body = $("swap-side-body");
+      $("tab-swap-buy").className = "side-tab" + (swapSide === "BUY" ? " active-buy" : "");
+      $("tab-swap-sell").className = "side-tab" + (swapSide === "SELL" ? " active-sell" : "");
+
+      if (swapSide === "BUY" && isBlocked) {
+        body.innerHTML = `
+          <div class="sub-card" style="border-color:rgba(239,68,68,0.55)">
+            <h4 style="color:var(--danger);margin:0 0 8px">🚨 ${esc(verdictText)}</h4>
+            <p class="muted" style="margin:0">${esc(uiStrings?.block_no_swap || "Buy disabled due to critical honeypot trap flags.")}</p>
+          </div>
+        `;
+        return;
+      }
+
+      if (swapSide === "SELL" && isNonTransferable) {
+        body.innerHTML = `
+          <div class="sub-card" style="border-color:rgba(239,68,68,0.55)">
+            <h4 style="color:var(--danger);margin:0 0 8px">🚨 Non-Transferable Token</h4>
+            <p class="muted" style="margin:0">Token-2022 NonTransferable extension prevents selling on-chain.</p>
+          </div>
+        `;
+        return;
+      }
+
+      const isBuy = swapSide === "BUY";
+      const solPill = isBuy ? (uiStrings?.pay_with_sol || "◎ Pay SOL") : (uiStrings?.recv_sol || "◎ Receive SOL");
+      const usdcPill = isBuy ? (uiStrings?.pay_with_usdc || "💵 Pay USDC") : (uiStrings?.recv_usdc || "💵 Receive USDC");
+      const slipOpts = isBuy ? [50, 100, 250] : [100, 250, 500];
+      if (!slipOpts.includes(swapSlip)) swapSlip = isBuy ? defaultSlip : 250;
+
+      const defaultInputVal = isBuy ? (swapCur === "SOL" ? "0.1" : "100") : (sellBalanceUi > 0 ? String(sellBalanceUi) : "1000");
+      const actionBtnLbl = isBuy
+        ? (uiStrings?.btn_instant_swap_tpl || "👻 Instant Swap {symbol} with Phantom").replace("{symbol}", data.symbol)
+        : (uiStrings?.btn_instant_sell_tpl || "🏃 Instant Sell to {cur} (Phantom)").replace("{cur}", swapCur);
+      const jupFallbackLbl = uiStrings?.open_jup_fallback || "↗ Or open on Jupiter";
+      const balLbl = uiStrings?.lbl_balance || "Wallet Balance";
+
+      body.innerHTML = `
+        <div class="swap-toggle-row">
+          <div class="swap-pills" id="swap-cur-pills">
+            <button class="mini-pill${swapCur === "SOL" ? " active" : ""}" data-cur="SOL" type="button">${esc(solPill)}</button>
+            <button class="mini-pill${swapCur === "USDC" ? " active" : ""}" data-cur="USDC" type="button">${esc(usdcPill)}</button>
+          </div>
+          <div class="swap-pills" id="swap-slip-pills" title="${esc(uiStrings?.slippage_lbl || "Slippage")}">
+            ${slipOpts.map((bps) => `<button class="mini-pill${swapSlip === bps ? " active" : ""}" data-slip="${bps}" type="button">${bps / 100}%</button>`).join("")}
+          </div>
+        </div>
+        ${!isBuy ? `
+          <div class="bal-row">
+            <span>${esc(balLbl)}: <strong id="sell-bal-text">${walletPubkey ? `${sellBalanceUi.toLocaleString(undefined, { maximumFractionDigits: 4 })} ${esc(data.symbol)}` : "--"}</strong></span>
+            <button class="mini-pill" id="btn-refresh-bal" type="button">🔄 ${walletPubkey ? "Refresh" : "Connect"}</button>
+          </div>
+        ` : ""}
+        <div class="row" style="margin-bottom:8px">
+          <input id="swap-amt-input" type="number" value="${esc(defaultInputVal)}" min="0.0001" step="any" style="max-width:135px;font-weight:700" />
+          <span id="swap-cur-badge" class="chip">${esc(isBuy ? swapCur : data.symbol)}</span>
+          <div class="swap-pills" id="swap-preset-pills"></div>
+        </div>
+        <div id="swap-live-preview" class="swap-est-box">⏳ Calculating live Jupiter route...</div>
+        <button class="btn ${isBuy ? "primary" : "warn-btn"} full" id="btn-direct-swap" type="button">${esc(actionBtnLbl)}</button>
+        <div id="swap-status-box" class="muted mt-12 hidden"></div>
+        <div class="swap-fallback-row">
+          <span>Jupiter Router · 0.5% Guard</span>
+          <a id="swap-jup-link" href="https://jup.ag" target="_blank" rel="noopener">${esc(jupFallbackLbl)}</a>
+        </div>
+      `;
 
       const renderPresets = () => {
         const wrap = $("swap-preset-pills");
         if (!wrap) return;
-        const vals = swapCur === "SOL" ? ["0.05", "0.1", "0.5", "1"] : ["25", "100", "250", "500"];
         wrap.innerHTML = "";
-        vals.forEach((v) => {
-          const b = document.createElement("button");
-          b.type = "button";
-          b.className = "mini-pill";
-          b.textContent = swapCur === "SOL" ? `${v} SOL` : `$${v}`;
-          b.onclick = () => {
-            $("swap-amt-input").value = v;
-            refreshLiveQuote();
-          };
-          wrap.appendChild(b);
-        });
+        if (isBuy) {
+          const vals = swapCur === "SOL" ? ["0.05", "0.1", "0.5", "1"] : ["25", "100", "250", "500"];
+          vals.forEach((v) => {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "mini-pill";
+            b.textContent = swapCur === "SOL" ? `${v} SOL` : `$${v}`;
+            b.onclick = () => {
+              $("swap-amt-input").value = v;
+              refreshLiveQuote();
+            };
+            wrap.appendChild(b);
+          });
+        } else {
+          [25, 50, 75, 100].forEach((pct) => {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "mini-pill";
+            b.textContent = pct === 100 ? "MAX" : `${pct}%`;
+            b.onclick = async () => {
+              if (!walletPubkey || sellBalanceRaw === "0") {
+                await fetchSellBalance(true);
+              }
+              if (BigInt(sellBalanceRaw) > 0n) {
+                const rawPart = (BigInt(sellBalanceRaw) * BigInt(pct)) / 100n;
+                sellExactRawOverride = pct === 100 ? sellBalanceRaw : rawPart.toString();
+                const uiPart = Number(rawPart) / Math.pow(10, sellDecimals);
+                $("swap-amt-input").value = String(Number(uiPart.toFixed(6)));
+                refreshLiveQuote();
+              }
+            };
+            wrap.appendChild(b);
+          });
+        }
       };
 
       const refreshLiveQuote = async () => {
@@ -484,8 +374,11 @@
         const amt = Number($("swap-amt-input")?.value || 0);
         if (!previewEl || !(amt > 0)) return;
         previewEl.textContent = "⏳ Fetching live Jupiter quote...";
+        const inTok = isBuy ? swapCur : data.mint;
+        const outTok = isBuy ? data.mint : swapCur;
+        const rawParam = (!isBuy && sellExactRawOverride) ? `&input_amount_raw=${encodeURIComponent(sellExactRawOverride)}` : "";
         try {
-          const qUrl = `/api/swap/quote?output_token=${encodeURIComponent(data.mint)}&input_token=${encodeURIComponent(swapCur)}&amount=${encodeURIComponent(amt)}&slippage_bps=${swapSlip}&lang=${encodeURIComponent(currentLang)}`;
+          const qUrl = `/api/swap/quote?input_token=${encodeURIComponent(inTok)}&output_token=${encodeURIComponent(outTok)}&amount=${encodeURIComponent(amt)}${rawParam}&slippage_bps=${swapSlip}&lang=${encodeURIComponent(currentLang)}`;
           const qRes = await fetch(qUrl);
           const qData = await qRes.json();
           if (!qRes.ok) {
@@ -496,9 +389,10 @@
           const routeStr = (sw.route_labels || ["Jupiter"]).slice(0, 2).join(" → ");
           const estLbl = uiStrings?.est_receive_lbl || "Est. Receive";
           const estOut = Number(sw.est_output_tokens || 0);
+          const outSym = sw.output_symbol || (isBuy ? data.symbol : swapCur);
           const estText = estOut > 0
-            ? `${estOut.toLocaleString(undefined, { maximumFractionDigits: estOut >= 10 ? 2 : 5 })} ${esc(data.symbol)}`
-            : esc(data.symbol);
+            ? `${estOut.toLocaleString(undefined, { maximumFractionDigits: estOut >= 10 ? 2 : 5 })} ${esc(outSym)}`
+            : esc(outSym);
           previewEl.innerHTML = `<strong>${esc(estLbl)}:</strong> ≈ ${estText} <span class="muted">(~${fmtUsd(sw.amount_usd)})</span><br/><span class="muted">Route: ${esc(routeStr)} · Impact: ${esc(sw.price_impact_pct)}%</span>`;
           if (sw.jupiter_web_url && $("swap-jup-link")) $("swap-jup-link").href = sw.jupiter_web_url;
         } catch (_err) {
@@ -509,11 +403,7 @@
       $("swap-cur-pills").querySelectorAll("button").forEach((btn) => {
         btn.onclick = () => {
           swapCur = btn.dataset.cur;
-          $("swap-cur-pills").querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
-          $("swap-cur-badge").textContent = swapCur;
-          $("swap-amt-input").value = swapCur === "SOL" ? "0.1" : "100";
-          renderPresets();
-          refreshLiveQuote();
+          renderSwapSide();
         };
       });
 
@@ -526,14 +416,27 @@
       });
 
       $("swap-amt-input").addEventListener("input", () => {
+        sellExactRawOverride = null;
         if (quoteTimer) clearTimeout(quoteTimer);
         quoteTimer = setTimeout(refreshLiveQuote, 320);
       });
 
+      if (!isBuy && $("btn-refresh-bal")) {
+        $("btn-refresh-bal").onclick = async () => {
+          await fetchSellBalance(true);
+          if (sellBalanceUi > 0) {
+            sellExactRawOverride = sellBalanceRaw;
+            $("swap-amt-input").value = String(sellBalanceUi);
+            refreshLiveQuote();
+          }
+        };
+        if (walletPubkey) fetchSellBalance(false);
+      }
+
       renderPresets();
       refreshLiveQuote();
 
-      directSwapBtn.onclick = async () => {
+      $("btn-direct-swap").onclick = async () => {
         const amt = Number($("swap-amt-input")?.value || 0);
         const stBox = $("swap-status-box");
         stBox.classList.remove("hidden");
@@ -543,26 +446,31 @@
         }
         const provider = getPhantom();
         if (!provider) {
-          const jupHref = $("swap-jup-link")?.href || swap.jupiter_web_url || "https://jup.ag";
-          stBox.innerHTML = `Phantom extension not detected in this browser. <a href="${esc(jupHref)}" target="_blank" rel="noopener"><strong>↗ Open pre-filled swap on Jupiter</strong></a>`;
+          const jupHref = $("swap-jup-link")?.href || "https://jup.ag";
+          stBox.innerHTML = `Phantom extension not detected. <a href="${esc(jupHref)}" target="_blank" rel="noopener"><strong>↗ Complete swap on Jupiter</strong></a>`;
           return;
         }
+        const inTok = isBuy ? swapCur : data.mint;
+        const outTok = isBuy ? data.mint : swapCur;
         try {
           stBox.textContent = "👻 Connecting Phantom wallet...";
           const conn = await connectPhantom();
           if (!conn) return;
-          stBox.textContent = `⚡ Building live Jupiter ${swapCur} → ${data.symbol} transaction...`;
+          stBox.textContent = `⚡ Building live Jupiter ${isBuy ? `${swapCur} → ${data.symbol}` : `${data.symbol} → ${swapCur}`} transaction...`;
+          const payload = {
+            input_token: inTok,
+            output_token: outTok,
+            input_amount: amt,
+            slippage_bps: swapSlip,
+            user_public_key: conn.pubkey,
+            lang: currentLang,
+          };
+          if (!isBuy && sellExactRawOverride) payload.input_amount_raw = Number(sellExactRawOverride);
+
           const sRes = await fetch("/api/swap/build", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              input_token: swapCur,
-              output_token: data.mint,
-              input_amount: amt,
-              slippage_bps: swapSlip,
-              user_public_key: conn.pubkey,
-              lang: currentLang,
-            }),
+            body: JSON.stringify(payload),
           });
           const sData = await sRes.json();
           if (!sRes.ok) {
@@ -574,7 +482,7 @@
             stBox.innerHTML = `Route unavailable for direct signing right now. <a href="${esc(sw.jupiter_web_url || "https://jup.ag")}" target="_blank" rel="noopener"><strong>↗ Complete on Jupiter</strong></a>`;
             return;
           }
-          stBox.textContent = `👻 Please approve ${amt} ${swapCur} → ${data.symbol} in Phantom...`;
+          stBox.textContent = `👻 Please approve in Phantom...`;
           const { VersionedTransaction } = await import("https://esm.sh/@solana/web3.js@1.95.8");
           const rawBytes = Uint8Array.from(atob(sw.swap_transaction_b64), (c) => c.charCodeAt(0));
           const signed = await conn.provider.signAndSendTransaction(VersionedTransaction.deserialize(rawBytes));
@@ -587,9 +495,9 @@
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
                 tx_signature: txSig,
-                input_symbol: sw.input_symbol || swapCur,
+                input_symbol: sw.input_symbol || (isBuy ? swapCur : data.symbol),
                 input_amount: sw.input_amount || amt,
-                output_symbol: sw.output_symbol || data.symbol,
+                output_symbol: sw.output_symbol || (isBuy ? data.symbol : swapCur),
                 amount_usd: sw.amount_usd || 0,
                 wallet: conn.pubkey,
                 lang: currentLang,
@@ -601,217 +509,40 @@
         }
       };
     }
-  }
 
-  async function unlockDossier() {
-    const token = (activeTokenMint || $("token-input").value || "").trim();
-    const displaySym = ($("token-input").value || token || "Token").trim();
-    const box = $("dossier-result");
-    const url = `/api/pro/dossier?token=${encodeURIComponent(token)}&lang=${encodeURIComponent(currentLang)}`;
-    const res = await fetch(url, { headers: authHeaders() });
-    const data = await res.json();
-    if (res.status === 200) {
-      renderUnlockedDossier(box, data);
-    } else {
-      const priceU = data?.accepts?.[0]?.extra?.priceUsdc ?? "1.0";
-      renderFriendlyPaywall(box, `${displaySym} Full Trap Dossier`, url, "x402_dossier", String(priceU), data, (okData) => renderUnlockedDossier(box, okData));
-    }
-  }
-
-  async function loadAlphaPreviews() {
-    const [pqRes, rwaRes] = await Promise.all([
-      fetch(`/api/free/polyquant-proof?lang=${encodeURIComponent(currentLang)}`),
-      fetch(`/api/free/rwa-preview?lang=${encodeURIComponent(currentLang)}`),
-    ]);
-    const pq = await pqRes.json();
-    const rwa = await rwaRes.json();
-
-    const winsHtml = (pq.verified_profit_locks || []).slice(0, 3)
-      .map(renderPqCardHtml)
-      .join("");
-    $("simple-polyquant-box").innerHTML = winsHtml || `<div class="muted">No closed profit-locks yet.</div>`;
-
-    const rwaList = rwa.assets || rwa.visible_assets || [];
-    const rwaRows = rwaList
-      .map((a) => `
-        <tr>
-          <td><strong>${esc(a.symbol)}</strong></td>
-          <td>${fmtPrice(a.dex_price_usd)} <span class="muted">/ ${fmtPrice(a.wall_street_ref_usd)}</span></td>
-          <td><span class="chip">${esc(a.spread_bps)} bps</span></td>
-          <td><button class="btn secondary small rwa-swap-pick" data-sym="${esc(a.symbol)}" type="button">⚡ Swap</button></td>
-        </tr>
-      `)
-      .join("");
-    $("simple-rwa-box").innerHTML = `<table><thead><tr><th>Stock</th><th>DEX / Spot</th><th>Spread</th><th></th></tr></thead><tbody>${rwaRows}</tbody></table>`;
-    $("simple-rwa-box").querySelectorAll(".rwa-swap-pick").forEach((btn) => {
-      btn.onclick = () => {
-        $("token-input").value = btn.dataset.sym;
-        activeTokenMint = "";
-        runQuickAudit(btn.dataset.sym, false);
-        window.scrollTo({ top: 0, behavior: "smooth" });
-      };
-    });
-  }
-
-  function renderSeoAndMcp(health) {
-    const seoEl = $("seo-links");
-    seoEl.innerHTML = "";
-    [["ko", "BONK"], ["vi", "NVDAx"], ["zh-TW", "SOL"], ["pt-BR", "WIF"], ["es", "TSLAx"], ["ru", "JUP"]].forEach(([l, s]) => {
-      const a = document.createElement("a");
-      a.className = "chip";
-      a.href = `/report/${l}/${s}`;
-      a.target = "_blank";
-      a.textContent = `/report/${l}/${s}`;
-      seoEl.appendChild(a);
-    });
-    const base = window.location.origin;
-    $("mcp-snippet").textContent = JSON.stringify({
-      mcpEndpoint: `${base}/mcp`,
-      x402Manifest: `${base}/.well-known/x402.json`,
-      payTo: health.merchant_wallet,
-    }, null, 2);
-  }
-
-  async function loadTrendingSeo() {
-    const res = await fetch(`/api/seo/trending?lang=${encodeURIComponent(currentLang)}`);
-    const data = await res.json();
-    if (data.sol_price_usd) cachedSolPrice = Number(data.sol_price_usd);
-    spotlightList = data.spotlight_tokens || [];
-    renderSpotlightChips(spotlightList, activeTokenMint);
-    $("seo-count-pill").textContent = `${data.total_indexed_seo_pages || 153} SEO Pages`;
-    const grid = $("trending-seo-box");
-    grid.innerHTML = "";
-    (data.tokens || []).slice(0, 8).forEach((t) => {
-      const div = document.createElement("div");
-      div.className = "signal-row";
-      const postText = `🔎 $${t.symbol} Solana Pre-Trade Check (TVL ${fmtUsd(t.tvl_usd)}): Token-2022 & Whale Safety Report + Jupiter Safe Swap 👉 ${t.seo_url}`;
-      div.innerHTML = `
-        <div class="card-head" style="margin-bottom:6px"><strong>${esc(t.symbol)} (${esc(t.name)})</strong><span class="chip">${fmtUsd(t.tvl_usd)}</span></div>
-        <div class="row"><a class="btn secondary small" href="${esc(t.seo_url)}" target="_blank">Open SEO</a><button class="btn accent small" type="button">📋 Copy X Reply</button></div>
-      `;
-      div.querySelector("button").onclick = async (ev) => {
-        await navigator.clipboard.writeText(postText);
-        ev.target.textContent = "✅ Copied!";
-        setTimeout(() => { ev.target.textContent = "📋 Copy X Reply"; }, 1800);
-      };
-      grid.appendChild(div);
-    });
-    return data;
-  }
-
-  async function handleBuyPlan(plan, currency = "USDC") {
-    const cur = (currency || "USDC").toUpperCase();
-    $("purchase-plan").value = plan;
-    const info = $("checkout-info");
-    if (getPhantom()) {
-      try {
-        const sig = await payWithPhantom(plan, cur, info);
-        if (sig) {
-          $("purchase-tx-sig").value = sig;
-          for (let i = 0; i < 8; i++) {
-            if (await verifyPurchase()) return;
-            await new Promise((r) => setTimeout(r, 2000));
-          }
-        }
-      } catch (err) {
-        info.textContent = `Phantom: ${err.message}`;
-      }
-    }
-    const res = await fetch("/api/pay/build-tx", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ plan, currency: cur }),
-    });
-    const data = await res.json();
-    const amtText = cur === "SOL"
-      ? `${esc(data.amount_sol)} SOL (~$${esc(data.amount_usdc)})`
-      : `${esc(data.amount_usdc)} USDC`;
-    info.innerHTML = `Send <strong>${amtText}</strong> to <code>${esc(data.recipient)}</code>`;
-  }
-
-  async function verifyPurchase() {
-    const plan = $("purchase-plan").value;
-    const tx_signature = ($("purchase-tx-sig").value || "").trim();
-    if (!tx_signature) return false;
-    const res = await fetch("/api/keys/purchase", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ plan, tx_signature, lang: currentLang }),
-    });
-    const data = await res.json();
-    const out = $("purchase-output");
-    out.classList.remove("hidden");
-    out.textContent = JSON.stringify(data, null, 2);
-    if (res.ok && data.api_key) {
-      $("active-api-key").value = data.api_key;
-      $("key-status-badge").textContent = `${data.plan}: ${data.credits_remaining} credits`;
-      loadHealth();
-      return true;
-    }
-    return false;
+    $("tab-swap-buy").onclick = () => {
+      swapSide = "BUY";
+      renderSwapSide();
+    };
+    $("tab-swap-sell").onclick = () => {
+      swapSide = "SELL";
+      renderSwapSide();
+    };
+    renderSwapSide();
   }
 
   // Event listeners
-  $("mode-simple-btn").onclick = () => setMode("simple");
-  $("mode-pro-btn").onclick = () => setMode("pro");
   $("lang-select").onchange = (ev) => {
     loadI18n(ev.target.value).then(() => {
       runQuickAudit(activeTokenMint || $("token-input").value, true);
-      loadAlphaPreviews();
-      loadTrendingSeo();
+      loadTrendingSpotlight();
     });
   };
-  $("btn-connect-wallet").onclick = connectPhantom;
+  $("btn-connect-wallet").onclick = async () => {
+    const conn = await connectPhantom();
+    if (!conn) alert("Phantom wallet extension not detected.");
+  };
   $("token-input").addEventListener("input", () => { activeTokenMint = ""; });
   $("btn-scan").onclick = () => runQuickAudit($("token-input").value, false);
   $("token-input").addEventListener("keydown", (e) => {
     if (e.key === "Enter") runQuickAudit($("token-input").value, false);
   });
 
-  document.querySelectorAll(".tab").forEach((btn) => {
-    btn.onclick = () => {
-      document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
-      document.querySelectorAll(".panel").forEach((p) => p.classList.remove("active"));
-      btn.classList.add("active");
-      $(`panel-${btn.dataset.tab}`).classList.add("active");
-    };
-  });
-
-  $("btn-clmm-run").onclick = async () => {
-    const tok = ($("clmm-token").value || "SOL").trim();
-    const cap = Number($("clmm-cap").value || 2000);
-    const box = $("clmm-box");
-    const url = `/api/pro/clmm-range?token=${encodeURIComponent(tok)}&capital_usd=${cap}&lang=${encodeURIComponent(currentLang)}`;
-    const res = await fetch(url, { headers: authHeaders() });
-    const data = await res.json();
-    if (res.status === 200) renderUnlockedClmm(box, data);
-    else renderFriendlyPaywall(box, `CLMM 7-Width Frontier (${tok})`, url, "x402_alpha", "0.03", data, (ok) => renderUnlockedClmm(box, ok));
-  };
-
-  $("btn-build-credits").onclick = () => handleBuyPlan("credit_pack", "USDC");
-  if ($("btn-build-credits-sol")) $("btn-build-credits-sol").onclick = () => handleBuyPlan("credit_pack", "SOL");
-  $("btn-build-pro").onclick = () => handleBuyPlan("pro_monthly", "USDC");
-  if ($("btn-build-pro-sol")) $("btn-build-pro-sol").onclick = () => handleBuyPlan("pro_monthly", "SOL");
-  $("btn-verify-purchase").onclick = verifyPurchase;
-  $("btn-check-key").onclick = async () => {
-    const res = await fetch("/api/keys/status", { headers: authHeaders() });
-    const data = await res.json();
-    $("key-status-badge").textContent = res.ok ? `${data.plan}: ${data.credits_remaining} credits` : "Invalid Key";
-  };
-  $("btn-harvest-seo").onclick = async () => {
-    $("seo-count-pill").textContent = "Harvesting...";
-    await fetch("/api/seo/harvest", { method: "POST" });
-    await loadTrendingSeo();
-  };
-
   const urlTok = (params.get("token") || "").trim();
   if (urlTok) $("token-input").value = urlTok;
-  setMode(currentMode);
 
   loadI18n(currentLang).then(async () => {
-    loadHealth();
-    loadAlphaPreviews();
-    const trend = await loadTrendingSeo();
+    const trend = await loadTrendingSpotlight();
     if (urlTok) {
       runQuickAudit(urlTok, false);
     } else if (trend?.spotlight_tokens?.length) {

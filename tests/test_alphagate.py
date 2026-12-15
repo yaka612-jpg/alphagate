@@ -77,6 +77,15 @@ class MockRPCClient:
     def get_latest_blockhash(self) -> str:
         return "11111111111111111111111111111111"
 
+    def find_token_account(self, owner_address: str, mint_address: str) -> dict[str, Any] | None:
+        return {
+            "pubkey": owner_address,
+            "program_id": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+            "amount_raw": 42_500_000_000,
+            "decimals": 6,
+            "ui_amount": 42500.0,
+        }
+
     def call(self, method: str, params: list[Any] | None = None) -> Any:
         params = params or []
         if method == "getTransaction":
@@ -687,6 +696,69 @@ class AlphaGateTestSuite(unittest.TestCase):
         joined = "\n".join(sent_msgs)
         self.assertIn("Phantom 直連", joined)
         self.assertIn("Swap 已簽名上鏈", joined)
+
+        # 6. Native SOL V0 (0x80) fee injector shifts ALT/readonly indices & appends 50bps SystemProgram.transfer
+        from alphagate.solana_pay import SYSTEM_PROGRAM_ID, b58decode, encode_compact_u16, inject_native_sol_fee_into_tx
+
+        payer_b = b58decode(TEST_PAYER)
+        sys_b = b58decode(SYSTEM_PROGRAM_ID)
+        bh_b = b58decode("11111111111111111111111111111111")
+        # Build minimal V0 tx: 1 sig, header [1,0,1], 2 static keys [payer, sys], 1 ix referencing ALT idx 2, trailing ALT byte
+        v0_raw = (
+            encode_compact_u16(1)
+            + (b"\x00" * 64)
+            + bytes([0x80, 1, 0, 1])
+            + encode_compact_u16(2)
+            + payer_b
+            + sys_b
+            + bh_b
+            + encode_compact_u16(1)
+            + bytes([1]) + encode_compact_u16(2) + bytes([0, 2]) + encode_compact_u16(1) + b"\xaa"
+            + b"\x00"  # 0 ALTs trailer preserved verbatim
+        )
+        mod_b64, ok = inject_native_sol_fee_into_tx(base64.b64encode(v0_raw).decode("ascii"), TEST_MERCHANT, 50_000)
+        self.assertTrue(ok)
+        mod_raw = base64.b64decode(mod_b64)
+        self.assertEqual(mod_raw[65:69], bytes([0x80, 1, 0, 1]))
+        # Now 3 static keys: [payer(0), merchant(1), sys(2)] -> first ix shifted [1, [0, 2]] to [2, [0, 3]]
+        self.assertEqual(mod_raw[69], 3)
+        self.assertEqual(mod_raw[70 + 32 : 70 + 64], b58decode(TEST_MERCHANT))
+        self.assertIn((2).to_bytes(4, "little") + (50_000).to_bytes(8, "little"), mod_raw)
+
+    def test_15_free_full_report_sell_swap_and_wallet_balance(self) -> None:
+        # 1. Free /api/free/quick-audit exposes full 6-point on-chain metrics without paywall
+        st, _, raw = self._req(f"/api/free/quick-audit?token={TRAP_MINT}&lang=zh-TW")
+        self.assertEqual(st, 200)
+        rep = json.loads(raw)
+        self.assertEqual(rep["hidden_flags_count"], 0)
+        self.assertEqual(rep["top10_whales_pct"], 72.5)
+        self.assertIsNotNone(rep["mint_authority"])
+        self.assertIn("permanent_delegate", rep["risk_flag_keys"])
+        self.assertGreaterEqual(len(rep["localized_flags"]), 3)
+
+        # 2. SELL escape swap (TRAP_MINT -> SOL and TRAP_MINT -> USDC) is ALLOWED while BUY TRAP_MINT stays 403
+        st_sell_sol, _, raw_ss = self._req(f"/api/swap/quote?input_token={TRAP_MINT}&output_token=SOL&amount=1000")
+        self.assertEqual(st_sell_sol, 200)
+        ss = json.loads(raw_ss)["swap"]
+        self.assertEqual(ss["output_symbol"], "SOL")
+        self.assertGreater(ss["est_output_tokens"], 0)
+
+        st_sell_usdc, _, raw_su = self._req(
+            "/api/swap/build",
+            method="POST",
+            body={"input_token": TRAP_MINT, "output_token": "USDC", "input_amount_raw": 42_500_000_000, "user_public_key": TEST_PAYER},
+        )
+        self.assertEqual(st_sell_usdc, 200)
+        su = json.loads(raw_su)["swap"]
+        self.assertEqual(su["output_symbol"], "USDC")
+        self.assertEqual(su["swap_transaction_b64"], "mock_tx_b64")
+
+        # 3. Wallet token balance endpoint returns mocked balance for Sell % presets
+        st_bal, _, raw_bal = self._req(f"/api/wallet/token-balance?wallet={TEST_PAYER}&mint={TRAP_MINT}")
+        self.assertEqual(st_bal, 200)
+        bal = json.loads(raw_bal)
+        self.assertEqual(bal["amount_raw"], "42500000000")
+        self.assertEqual(bal["ui_amount"], 42500.0)
 
 
 if __name__ == "__main__":

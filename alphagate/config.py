@@ -85,7 +85,7 @@ class Settings:
     polyquant_free_delay_sec: int = 1800
 
     cache_ttl_sec: int = 60
-    free_daily_limit_per_ip: int = 30
+    free_daily_limit_per_ip: int = 50
     coingecko_api_key: str = ""
     coingecko_api_tier: str = "public"
 
@@ -158,7 +158,7 @@ def load_settings(env_file: Path | None = None) -> Settings:
         polyquant_protect_delay_sec=max(5, _env_int(dotenv, "POLYQUANT_PROTECT_DELAY_SEC", 15)),
         polyquant_free_delay_sec=max(60, _env_int(dotenv, "POLYQUANT_FREE_DELAY_SEC", 1800)),
         cache_ttl_sec=max(10, _env_int(dotenv, "CACHE_TTL_SEC", 60)),
-        free_daily_limit_per_ip=max(1, _env_int(dotenv, "FREE_DAILY_LIMIT_PER_IP", 30)),
+        free_daily_limit_per_ip=max(1, _env_int(dotenv, "FREE_DAILY_LIMIT_PER_IP", 50)),
         coingecko_api_key=_env_str(dotenv, "COINGECKO_API_KEY", ""),
         coingecko_api_tier=_env_str(dotenv, "COINGECKO_API_TIER", "public").lower(),
         telegram_bot_token=_env_str(dotenv, "TELEGRAM_BOT_TOKEN", ""),
