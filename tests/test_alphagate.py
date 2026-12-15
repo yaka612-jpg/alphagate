@@ -852,8 +852,31 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertLessEqual(len(x_posts[0]), 280)
         self.assertIn("$RUGX", x_posts[0])
         self.assertIn(f"CA: {TRAP_MINT}", x_posts[0])
+        self.assertIn("EN:", x_posts[0])
+        self.assertIn("繁:", x_posts[0])
+        self.assertIn("KR:", x_posts[0])
         self.assertNotIn("http", x_posts[0])
         self.assertNotIn("alphagate402.xyz", x_posts[0])
+
+        from alphagate.social_autopost import format_x_spotlight_post, x_weighted_len
+
+        self.assertLessEqual(x_weighted_len(x_posts[0]), 276)
+        long_post = format_x_spotlight_post(
+            {
+                "symbol": "SUPERLONGTICKER123",
+                "mint": TRAP_MINT,
+                "safety_score": 45,
+                "swap_guard": "WARN",
+                "tvl_usd": 12000.0,
+                "volume_24h_usd": 980000.0,
+                "top10_whales_pct": 64.0,
+                "est_exit_slippage_bps": 420.0,
+                "risk_flag_keys": ["wash_volume_anomaly"],
+            },
+            "https://alphagate402.xyz",
+        )
+        self.assertLessEqual(x_weighted_len(long_post), 276)
+        self.assertIn(f"CA: {TRAP_MINT}", long_post)
 
         # Second immediate run skips already-posted TRAP_MINT (deduplicated for 24h)
         r2 = poster.post_next_spotlight()

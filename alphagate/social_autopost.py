@@ -86,8 +86,31 @@ def build_oauth1_auth_header(
     return f"OAuth {header_parts}"
 
 
+def x_weighted_len(text: str) -> int:
+    """Compute conservative X weighted length (ASCII/Latin=1, CJK/Hangul/emoji/wide=2)."""
+    total = 0
+    for ch in text:
+        total += 1 if ord(ch) <= 0x024F else 2
+    return total
+
+
+_X_RISK_NOTES: dict[str, tuple[str, str, str]] = {
+    "permanent_delegate": ("Seizure risk", "沒收權限高危", "회수권한 위험"),
+    "non_transferable": ("Honeypot lock", "無法賣出貔貅", "매도불가 허니팟"),
+    "transfer_fee": ("Hidden tax", "隱藏轉帳稅", "숨은 세금 주의"),
+    "mint_authority_active": ("Mint active", "增發權未放棄", "민트권한 활성"),
+    "freeze_authority_active": ("Freeze active", "凍結權未放棄", "동결권한 활성"),
+    "wash_volume_anomaly": ("Wash-vol flag", "異常刷量警示", "워시거래 주의"),
+    "whale_concentration_high": ("High whale %", "莊家高度控盤", "고래 집중 주의"),
+    "high_exit_slippage": ("Thin exit liq", "賣出滑點偏高", "슬리피지 높음"),
+    "ALLOW": ("Clean on-chain", "暫無高危陷阱", "온체인 안전"),
+    "WARN": ("Caution flags", "中度風險留意", "리스크 주의"),
+    "BLOCK": ("High risk trap", "極高危勿亂衝", "고위험 스캠"),
+}
+
+
 def format_x_spotlight_post(rep: dict[str, Any], base_url: str) -> str:
-    """Format a <275 char high-search-intent X post with $SYMBOL cashtag + full CA."""
+    """Format a clean trilingual (EN + 繁中 + KR) X post with zero URLs and intact CA <= 276 weighted."""
     guard = str(rep.get("swap_guard") or "WARN")
     emoji = "🟢" if guard == "ALLOW" else ("⚠️" if guard == "WARN" else "🚨")
     sym = str(rep.get("symbol") or "TOKEN").strip()
@@ -96,18 +119,35 @@ def format_x_spotlight_post(rep: dict[str, Any], base_url: str) -> str:
     mint_ok = "✅" if not rep.get("mint_authority") else "⚠️"
     freeze_ok = "✅" if not rep.get("freeze_authority") else "⚠️"
     whales = float(rep.get("top10_whales_pct") or 0.0)
+    slip_pct = float(rep.get("est_exit_slippage_bps") or 0.0) / 100.0
     tvl_s = _fmt_usd(rep.get("tvl_usd", 0.0))
     vol_s = _fmt_usd(rep.get("volume_24h_usd", 0.0))
-    # X bills posts containing URLs ~13x more than plain text, so the post carries NO link.
-    # Contract address is not a URL; the website lives in the profile bio.
-    text = (
-        f"{emoji} ${sym} Solana Safety Check: {score}/100 ({guard})\n"
-        f"CA: {mint}\n"
-        f"Mint:{mint_ok} Freeze:{freeze_ok} | Top10: {whales:.0f}%\n"
-        f"TVL: {tvl_s} | 24h Vol: {vol_s}\n"
-        f"Free full check + safe swap: link in bio 👆"
-    )
-    return text[:278]
+
+    flags = list(rep.get("risk_flag_keys") or [])
+    top_key = flags[0] if (flags and flags[0] in _X_RISK_NOTES) else guard
+    en_note, zh_note, ko_note = _X_RISK_NOTES.get(top_key, _X_RISK_NOTES["WARN"])
+
+    def _render(display_sym: str, spaced: bool = True) -> str:
+        sep = "\n\n" if spaced else "\n"
+        # No HTTP URLs or domain strings so X bills the plain-text rate (~$0.02 vs $0.20 link tax)
+        return (
+            f"{emoji} ${display_sym} · Solana Audit {score}/100\n"
+            f"TVL {tvl_s} | Vol {vol_s} | Top10 {whales:.0f}%\n"
+            f"Mint {mint_ok} | Freeze {freeze_ok} | Slip {slip_pct:.1f}%"
+            f"{sep}"
+            f"EN: {en_note} | Free check in bio 👆\n"
+            f"繁: {zh_note} | 免費體檢見主頁\n"
+            f"KR: {ko_note} | 프로필 무료스캔"
+            f"{sep}"
+            f"CA: {mint}"
+        )
+
+    text = _render(sym, spaced=True)
+    if x_weighted_len(text) > 276:
+        text = _render(sym[:12], spaced=True)
+    if x_weighted_len(text) > 276:
+        text = _render(sym[:10], spaced=False)
+    return text
 
 
 class SocialAutoPoster:
