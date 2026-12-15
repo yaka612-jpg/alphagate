@@ -865,6 +865,15 @@ class AlphaGateTestSuite(unittest.TestCase):
         sample_tok = base64.b64encode(b"myClientId123:1797306332381:1:0:at:1").decode("ascii").rstrip("=")
         self.assertEqual(extract_oauth2_client_id(sample_tok), "myClientId123")
 
+        # 7. OAuth 2.0 PKCE URL generation & strict 403 state validation on /callback
+        self.settings.x_oauth2_client_id = "test_client_id_xyz"
+        auth_url = self.app.social_autopost.create_pkce_authorize_url()
+        self.assertIn("tweet.write", auth_url)
+        self.assertIn("offline.access", auth_url)
+        self.assertIn("code_challenge_method=S256", auth_url)
+        st_cb, _, _ = self._req("/callback?state=invalid_state&code=fake_code")
+        self.assertEqual(st_cb, 403)
+
 
 if __name__ == "__main__":
     unittest.main()

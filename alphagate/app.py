@@ -199,6 +199,28 @@ def make_handler(app: AlphaGateApp):
                 self._send_bytes(200, txt.encode("utf-8"), "text/plain; charset=utf-8")
                 return
 
+            if path == "/callback":
+                err = (qs.get("error") or [""])[0].strip()
+                if err:
+                    err_desc = (qs.get("error_description") or [err])[0]
+                    html_err = f"<!doctype html><html><body style='background:#070c16;color:#fca5a5;font-family:sans-serif;padding:40px'><h2>❌ X OAuth Error</h2><p>{err_desc}</p></body></html>"
+                    self._send_bytes(400, html_err.encode("utf-8"), "text/html; charset=utf-8")
+                    return
+                state_q = (qs.get("state") or [""])[0]
+                code_q = (qs.get("code") or [""])[0]
+                ok, msg = app.social_autopost.complete_pkce_callback(state_q, code_q)
+                if ok:
+                    html_ok = (
+                        "<!doctype html><html><body style='background:#070c16;color:#d1fae5;font-family:sans-serif;padding:40px'>"
+                        "<h2>✅ @AlphaGateSol X OAuth 2.0 授權成功！</h2>"
+                        f"<p>{msg}</p><p>你可以關閉呢個分頁並返去 Antigravity 對話視窗。</p></body></html>"
+                    )
+                    self._send_bytes(200, html_ok.encode("utf-8"), "text/html; charset=utf-8")
+                else:
+                    html_fail = f"<!doctype html><html><body style='background:#070c16;color:#fca5a5;font-family:sans-serif;padding:40px'><h2>⚠️ OAuth Callback Rejected</h2><p>{msg}</p></body></html>"
+                    self._send_bytes(403, html_fail.encode("utf-8"), "text/html; charset=utf-8")
+                return
+
             # Standard x402 Bazaar & MCP Discovery Manifests
             if path in ("/.well-known/x402.json", "/.well-known/x402", "/discovery/resources"):
                 s = app.settings

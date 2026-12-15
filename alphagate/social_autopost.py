@@ -28,6 +28,8 @@ from .store import AlphaGateStore
 
 X_TWEETS_URL = "https://api.x.com/2/tweets"
 X_OAUTH2_TOKEN_URL = "https://api.x.com/2/oauth2/token"
+X_OAUTH2_AUTH_URL = "https://x.com/i/oauth2/authorize"
+X_OAUTH2_SCOPES = "tweet.read tweet.write users.read offline.access"
 
 
 def _ssl_context() -> ssl.SSLContext:
@@ -154,14 +156,17 @@ class SocialAutoPoster:
 
     def _get_oauth2_state(self) -> dict[str, Any]:
         s = self.settings
+        saved = self.store.kv_get("x_oauth2")
+        if isinstance(saved, dict) and saved.get("source") == "pkce" and saved.get("access_token"):
+            return saved
         seed_src = (s.x_oauth2_refresh_token or s.x_oauth2_access_token or "").strip()
         seed_hash = hashlib.sha256(seed_src.encode("utf-8")).hexdigest()[:16] if seed_src else ""
-        saved = self.store.kv_get("x_oauth2")
         if isinstance(saved, dict) and (not seed_hash or saved.get("seed_hash") == seed_hash):
             return saved
         if seed_src:
             cid = s.x_oauth2_client_id or extract_oauth2_client_id(s.x_oauth2_access_token or s.x_oauth2_refresh_token)
             state = {
+                "source": "env",
                 "seed_hash": seed_hash,
                 "client_id": cid,
                 "access_token": s.x_oauth2_access_token,
@@ -171,6 +176,109 @@ class SocialAutoPoster:
             self.store.kv_set("x_oauth2", state)
             return state
         return {}
+
+    def create_pkce_authorize_url(self) -> str:
+        """Create a one-time OAuth 2.0 PKCE authorization URL requesting tweet.write + offline.access."""
+        cid = self.settings.x_oauth2_client_id.strip()
+        if not cid:
+            raise ValueError("X_OAUTH2_CLIENT_ID is not configured.")
+        state = secrets.token_urlsafe(24)
+        verifier = secrets.token_urlsafe(48)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode("ascii").rstrip("=")
+        redirect_uri = f"{self.settings.public_base_url.rstrip('/')}/callback"
+        self.store.kv_set(
+            "x_oauth2_pending",
+            {
+                "state": state,
+                "code_verifier": verifier,
+                "redirect_uri": redirect_uri,
+                "expires_at": time.time() + 1800.0,
+            },
+        )
+        qs = urllib.parse.urlencode(
+            {
+                "response_type": "code",
+                "client_id": cid,
+                "redirect_uri": redirect_uri,
+                "scope": X_OAUTH2_SCOPES,
+                "state": state,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            }
+        )
+        return f"{X_OAUTH2_AUTH_URL}?{qs}"
+
+    def complete_pkce_callback(self, state: str, code: str) -> tuple[bool, str]:
+        """Validate one-time state, exchange authorization code for tokens, and persist in SQLite."""
+        pending = self.store.kv_get("x_oauth2_pending")
+        if not isinstance(pending, dict) or not pending.get("state"):
+            return False, "No active OAuth authorization session."
+        if time.time() >= float(pending.get("expires_at") or 0.0):
+            self.store.kv_set("x_oauth2_pending", {})
+            return False, "OAuth authorization session expired."
+        if not hmac.compare_digest(str(pending["state"]), str(state or "").strip()):
+            return False, "Invalid OAuth state token."
+        if not (code or "").strip():
+            return False, "Missing authorization code."
+
+        # Strictly consume one-time nonce before token exchange
+        self.store.kv_set("x_oauth2_pending", {})
+        cid = self.settings.x_oauth2_client_id.strip()
+        if not cid:
+            return False, "X_OAUTH2_CLIENT_ID is not configured."
+
+        form_body = urllib.parse.urlencode(
+            {
+                "code": code.strip(),
+                "grant_type": "authorization_code",
+                "client_id": cid,
+                "redirect_uri": str(pending["redirect_uri"]),
+                "code_verifier": str(pending["code_verifier"]),
+            }
+        ).encode("utf-8")
+        hdrs = {
+            "Content-Type": "application/x-www-form-urlencoded",
+            "User-Agent": "AlphaGate/1.0",
+        }
+        if self.settings.x_oauth2_client_secret:
+            basic = base64.b64encode(
+                f"{cid}:{self.settings.x_oauth2_client_secret.strip()}".encode("utf-8")
+            ).decode("ascii")
+            hdrs["Authorization"] = f"Basic {basic}"
+
+        req = urllib.request.Request(X_OAUTH2_TOKEN_URL, data=form_body, headers=hdrs, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=12, context=self._ctx) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            try:
+                err_txt = exc.read().decode("utf-8", errors="ignore")[:240]
+            except Exception:
+                err_txt = str(exc)
+            return False, f"X token exchange failed (HTTP {exc.code}): {err_txt}"
+        except Exception as exc:
+            return False, f"X token exchange error: {exc}"
+
+        new_at = str(data.get("access_token") or "").strip()
+        new_rt = str(data.get("refresh_token") or "").strip()
+        exp_in = int(data.get("expires_in") or 7200)
+        scope = str(data.get("scope") or "")
+        if not new_at:
+            return False, "X did not return an access_token."
+
+        self.store.kv_set(
+            "x_oauth2",
+            {
+                "source": "pkce",
+                "seed_hash": "pkce",
+                "client_id": cid,
+                "access_token": new_at,
+                "refresh_token": new_rt,
+                "scope": scope,
+                "expires_at": time.time() + max(300, exp_in - 180),
+            },
+        )
+        return True, f"Authorized scopes: {scope}"
 
     def refresh_oauth2_token(self) -> tuple[bool, str]:
         state = self._get_oauth2_state()
