@@ -237,6 +237,7 @@ class PublicTelegramCheckBot:
             markup = {
                 "inline_keyboard": [
                     [{"text": f"⚡ Open AlphaGate ({lang})", "url": f"{base}/{lang}"}],
+                    [{"text": "📢 Live Alerts (@AlphaGateAlerts)", "url": "https://t.me/AlphaGateAlerts"}],
                 ]
             }
             self.send_message(chat_id, welcome, reply_markup=markup, reply_to_message_id=msg_id)

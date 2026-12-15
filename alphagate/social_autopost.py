@@ -153,6 +153,60 @@ def format_x_spotlight_post(rep: dict[str, Any], base_url: str) -> str:
     return text
 
 
+def format_tg_channel_post(rep: dict[str, Any], base_url: str) -> tuple[str, dict[str, Any]]:
+    """Build rich trilingual (EN/繁/KR) Telegram channel alert card with 1-click Buy/Sell & Bot buttons."""
+    guard = str(rep.get("swap_guard") or "WARN")
+    emoji = "🟢" if guard == "ALLOW" else ("⚠️" if guard == "WARN" else "🚨")
+    sym = str(rep.get("symbol") or "TOKEN").strip()
+    name = str(rep.get("name") or sym).strip()
+    mint = str(rep.get("mint") or "").strip()
+    score = int(rep.get("safety_score") or 0)
+    mint_ok = "✅ Revoked" if not rep.get("mint_authority") else "⚠️ Active"
+    freeze_ok = "✅ Revoked" if not rep.get("freeze_authority") else "⚠️ Active"
+    whales = float(rep.get("top10_whales_pct") or 0.0)
+    slip_pct = float(rep.get("est_exit_slippage_bps") or 0.0) / 100.0
+    tvl_s = _fmt_usd(rep.get("tvl_usd", 0.0))
+    vol_s = _fmt_usd(rep.get("volume_24h_usd", 0.0))
+    prog = str(rep.get("token_program") or "spl-token")
+
+    flags = list(rep.get("risk_flag_keys") or [])
+    top_key = flags[0] if (flags and flags[0] in _X_RISK_NOTES) else guard
+    en_note, zh_note, ko_note = _X_RISK_NOTES.get(top_key, _X_RISK_NOTES["WARN"])
+
+    text = (
+        f"{emoji} ${sym} ({name}) · Solana Audit Score {score}/100\n\n"
+        f"• Program: {prog}\n"
+        f"• TVL: {tvl_s} | 24h Vol: {vol_s}\n"
+        f"• Mint: {mint_ok} | Freeze: {freeze_ok}\n"
+        f"• Top-10 Whales: {whales:.1f}% | Exit Slip ($5K): {slip_pct:.1f}%\n\n"
+        f"EN: {en_note}\n"
+        f"繁: {zh_note}\n"
+        f"KR: {ko_note}\n\n"
+        f"CA: {mint}"
+    )
+
+    base = base_url.rstrip("/")
+    term_url = f"{base}/?token={urllib.parse.quote(mint or sym)}"
+    row1 = (
+        [{"text": "🏃 Sell / 逃生賣出", "url": term_url}]
+        if guard == "BLOCK"
+        else [
+            {"text": f"🟢 Buy ${sym} / 安全買入", "url": term_url},
+            {"text": "🏃 Sell / 逃生賣出", "url": term_url},
+        ]
+    )
+    markup = {
+        "inline_keyboard": [
+            row1,
+            [
+                {"text": "🤖 Check Any Coin Bot", "url": "https://t.me/AlphaGateSol_bot"},
+                {"text": "📊 DexScreener", "url": f"https://dexscreener.com/solana/{mint}"},
+            ],
+        ]
+    }
+    return text, markup
+
+
 class SocialAutoPoster:
     """Posts deduplicated trending Solana token safety alerts to X API v2 and/or Public TG Channel."""
 
@@ -482,7 +536,7 @@ class SocialAutoPoster:
         if self.x_enabled:
             x_ok = self.post_to_x(x_text)
         if self.tg_channel_enabled and self.public_tg_bot is not None:
-            card_text, markup = format_tg_report_card(rep, lang="en", base_url=self.settings.public_base_url)
+            card_text, markup = format_tg_channel_post(rep, base_url=self.settings.public_base_url)
             tg_ok = self.public_tg_bot.send_message(self.settings.public_tg_channel_id, card_text, reply_markup=markup)
 
         return {
