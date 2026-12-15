@@ -98,13 +98,14 @@ def format_x_spotlight_post(rep: dict[str, Any], base_url: str) -> str:
     whales = float(rep.get("top10_whales_pct") or 0.0)
     tvl_s = _fmt_usd(rep.get("tvl_usd", 0.0))
     vol_s = _fmt_usd(rep.get("volume_24h_usd", 0.0))
-    url = f"{base_url.rstrip('/')}/?token={mint}"
+    # X bills posts containing URLs ~13x more than plain text, so the post carries NO link.
+    # Contract address is not a URL; the website lives in the profile bio.
     text = (
         f"{emoji} ${sym} Solana Safety Check: {score}/100 ({guard})\n"
         f"CA: {mint}\n"
         f"Mint:{mint_ok} Freeze:{freeze_ok} | Top10: {whales:.0f}%\n"
         f"TVL: {tvl_s} | 24h Vol: {vol_s}\n"
-        f"Free check + Safe Swap 👇\n{url}"
+        f"Free full check + safe swap: link in bio 👆"
     )
     return text[:278]
 

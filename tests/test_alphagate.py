@@ -852,6 +852,8 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertLessEqual(len(x_posts[0]), 280)
         self.assertIn("$RUGX", x_posts[0])
         self.assertIn(f"CA: {TRAP_MINT}", x_posts[0])
+        self.assertNotIn("http", x_posts[0])
+        self.assertNotIn("alphagate402.xyz", x_posts[0])
 
         # Second immediate run skips already-posted TRAP_MINT (deduplicated for 24h)
         r2 = poster.post_next_spotlight()
