@@ -91,6 +91,11 @@ class AlphaGateStore:
                         volume_24h_usd REAL NOT NULL DEFAULT 0.0,
                         updated_at REAL NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS kv_state (
+                        key TEXT PRIMARY KEY,
+                        value_json TEXT NOT NULL,
+                        updated_at REAL NOT NULL
+                    );
                     CREATE INDEX IF NOT EXISTS idx_revenue_created ON revenue_events(created_at);
                     CREATE INDEX IF NOT EXISTS idx_disc_symbol ON discovered_tokens(symbol);
                     """
@@ -148,6 +153,28 @@ class AlphaGateStore:
                 conn.execute(
                     "INSERT OR REPLACE INTO api_cache (cache_key, payload_json, expires_at) VALUES (?, ?, ?)",
                     (key, raw, expires_at),
+                )
+            finally:
+                conn.close()
+
+    def kv_get(self, key: str) -> Any | None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT value_json FROM kv_state WHERE key = ?", (key,)).fetchone()
+                return json.loads(row["value_json"]) if row else None
+            finally:
+                conn.close()
+
+    def kv_set(self, key: str, value: Any) -> None:
+        raw = json.dumps(value, separators=(",", ":"))
+        now = time.time()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "INSERT OR REPLACE INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?)",
+                    (key, raw, now),
                 )
             finally:
                 conn.close()

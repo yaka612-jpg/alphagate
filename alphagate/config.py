@@ -101,6 +101,10 @@ class Settings:
     x_api_secret: str = ""
     x_access_token: str = ""
     x_access_secret: str = ""
+    x_oauth2_client_id: str = ""
+    x_oauth2_client_secret: str = ""
+    x_oauth2_access_token: str = ""
+    x_oauth2_refresh_token: str = ""
     social_autopost_interval_sec: int = 7200
 
     @property
@@ -181,5 +185,9 @@ def load_settings(env_file: Path | None = None) -> Settings:
         x_api_secret=_env_str(dotenv, "X_API_SECRET", ""),
         x_access_token=_env_str(dotenv, "X_ACCESS_TOKEN", ""),
         x_access_secret=_env_str(dotenv, "X_ACCESS_SECRET", ""),
+        x_oauth2_client_id=_env_str(dotenv, "X_OAUTH2_CLIENT_ID", ""),
+        x_oauth2_client_secret=_env_str(dotenv, "X_OAUTH2_CLIENT_SECRET", ""),
+        x_oauth2_access_token=_env_str(dotenv, "X_OAUTH2_ACCESS_TOKEN", ""),
+        x_oauth2_refresh_token=_env_str(dotenv, "X_OAUTH2_REFRESH_TOKEN", ""),
         social_autopost_interval_sec=max(1800, _env_int(dotenv, "SOCIAL_AUTOPOST_INTERVAL_SEC", 7200)),
     )

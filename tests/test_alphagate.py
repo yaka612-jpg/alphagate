@@ -857,6 +857,14 @@ class AlphaGateTestSuite(unittest.TestCase):
         r2 = poster.post_next_spotlight()
         self.assertNotEqual(r2.get("mint"), TRAP_MINT)
 
+        # 6. Persistent SQLite KV state & OAuth 2.0 client_id extraction
+        from alphagate.social_autopost import extract_oauth2_client_id
+
+        self.store.kv_set("x_oauth2_test", {"access_token": "tok1", "refresh_token": "rt1"})
+        self.assertEqual(self.store.kv_get("x_oauth2_test")["refresh_token"], "rt1")
+        sample_tok = base64.b64encode(b"myClientId123:1797306332381:1:0:at:1").decode("ascii").rstrip("=")
+        self.assertEqual(extract_oauth2_client_id(sample_tok), "myClientId123")
+
 
 if __name__ == "__main__":
     unittest.main()

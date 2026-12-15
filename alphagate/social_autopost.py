@@ -1,8 +1,8 @@
 """Ban-Safe Hourly X (Twitter) API v2 Free Tier & Public TG Channel Auto-Poster (0 External Deps).
 
+Supports both OAuth 2.0 User Context (with persistent SQLite auto-refresh) and OAuth 1.0a.
 Posts ORIGINAL timeline safety alerts only (never automated unsolicited @replies).
 Default interval: every 2 hours (~360 posts/mo), staying safely within X Free Tier's 500 posts/mo cap.
-Includes $SYMBOL cashtag + full Contract Address (CA) so traders searching X find the live report.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import secrets
 import ssl
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Callable
@@ -26,6 +27,7 @@ from .public_tg_bot import PublicTelegramCheckBot, _fmt_usd, format_tg_report_ca
 from .store import AlphaGateStore
 
 X_TWEETS_URL = "https://api.x.com/2/tweets"
+X_OAUTH2_TOKEN_URL = "https://api.x.com/2/oauth2/token"
 
 
 def _ssl_context() -> ssl.SSLContext:
@@ -37,6 +39,21 @@ def _ssl_context() -> ssl.SSLContext:
 
 def _pct(val: str) -> str:
     return urllib.parse.quote(str(val), safe="~-._")
+
+
+def extract_oauth2_client_id(token: str) -> str:
+    """Extract embedded X OAuth 2.0 client_id prefix from a base64-encoded user access/refresh token."""
+    raw_t = (token or "").strip()
+    if not raw_t:
+        return ""
+    try:
+        padded = raw_t + "=" * ((4 - len(raw_t) % 4) % 4)
+        decoded = base64.b64decode(padded).decode("utf-8", errors="ignore")
+        if ":" in decoded:
+            return decoded.split(":", 1)[0].strip()
+    except Exception:
+        pass
+    return ""
 
 
 def build_oauth1_auth_header(
@@ -107,13 +124,25 @@ class SocialAutoPoster:
         self.public_tg_bot = public_tg_bot
         self._x_poster_fn = x_poster_fn
         self._ctx = _ssl_context()
+        self.last_x_info: dict[str, Any] = {}
+
+    @property
+    def _has_oauth1(self) -> bool:
+        s = self.settings
+        return bool(s.x_api_key and s.x_api_secret and s.x_access_token and s.x_access_secret)
+
+    @property
+    def _has_oauth2(self) -> bool:
+        s = self.settings
+        if s.x_oauth2_access_token or s.x_oauth2_refresh_token:
+            return True
+        return bool(self.store.kv_get("x_oauth2"))
 
     @property
     def x_enabled(self) -> bool:
         if self._x_poster_fn is not None:
             return True
-        s = self.settings
-        return bool(s.x_api_key and s.x_api_secret and s.x_access_token and s.x_access_secret)
+        return self._has_oauth2 or self._has_oauth1
 
     @property
     def tg_channel_enabled(self) -> bool:
@@ -123,25 +152,82 @@ class SocialAutoPoster:
     def enabled(self) -> bool:
         return self.x_enabled or self.tg_channel_enabled
 
-    def post_to_x(self, text: str) -> bool:
-        if self._x_poster_fn is not None:
-            return bool(self._x_poster_fn(text))
-        if not self.x_enabled:
-            return False
+    def _get_oauth2_state(self) -> dict[str, Any]:
         s = self.settings
-        auth_hdr = build_oauth1_auth_header(
-            "POST",
-            X_TWEETS_URL,
-            s.x_api_key,
-            s.x_api_secret,
-            s.x_access_token,
-            s.x_access_secret,
-        )
+        seed_src = (s.x_oauth2_refresh_token or s.x_oauth2_access_token or "").strip()
+        seed_hash = hashlib.sha256(seed_src.encode("utf-8")).hexdigest()[:16] if seed_src else ""
+        saved = self.store.kv_get("x_oauth2")
+        if isinstance(saved, dict) and (not seed_hash or saved.get("seed_hash") == seed_hash):
+            return saved
+        if seed_src:
+            cid = s.x_oauth2_client_id or extract_oauth2_client_id(s.x_oauth2_access_token or s.x_oauth2_refresh_token)
+            state = {
+                "seed_hash": seed_hash,
+                "client_id": cid,
+                "access_token": s.x_oauth2_access_token,
+                "refresh_token": s.x_oauth2_refresh_token,
+                "expires_at": time.time() + 6600.0,
+            }
+            self.store.kv_set("x_oauth2", state)
+            return state
+        return {}
+
+    def refresh_oauth2_token(self) -> tuple[bool, str]:
+        state = self._get_oauth2_state()
+        rt = str(state.get("refresh_token") or "").strip()
+        cid = str(state.get("client_id") or self.settings.x_oauth2_client_id or extract_oauth2_client_id(rt)).strip()
+        if not rt or not cid:
+            return False, "missing_refresh_token_or_client_id"
+
+        form_body = urllib.parse.urlencode(
+            {"grant_type": "refresh_token", "refresh_token": rt, "client_id": cid}
+        ).encode("utf-8")
+
+        attempts: list[dict[str, str]] = []
+        if self.settings.x_oauth2_client_secret:
+            basic = base64.b64encode(f"{cid}:{self.settings.x_oauth2_client_secret}".encode("utf-8")).decode("ascii")
+            attempts.append({"Authorization": f"Basic {basic}"})
+        attempts.append({})
+
+        last_err = "refresh_failed"
+        for extra_hdr in attempts:
+            hdrs = {
+                "Content-Type": "application/x-www-form-urlencoded",
+                "User-Agent": "AlphaGate/1.0",
+                **extra_hdr,
+            }
+            req = urllib.request.Request(X_OAUTH2_TOKEN_URL, data=form_body, headers=hdrs, method="POST")
+            try:
+                with urllib.request.urlopen(req, timeout=10, context=self._ctx) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                new_at = str(data.get("access_token") or "").strip()
+                new_rt = str(data.get("refresh_token") or rt).strip()
+                exp_in = int(data.get("expires_in") or 7200)
+                if new_at:
+                    new_state = {
+                        "seed_hash": state.get("seed_hash", ""),
+                        "client_id": cid,
+                        "access_token": new_at,
+                        "refresh_token": new_rt,
+                        "expires_at": time.time() + max(300, exp_in - 180),
+                    }
+                    self.store.kv_set("x_oauth2", new_state)
+                    return True, "refreshed"
+            except urllib.error.HTTPError as exc:
+                try:
+                    last_err = f"HTTP {exc.code}: {exc.read().decode('utf-8', errors='ignore')[:180]}"
+                except Exception:
+                    last_err = f"HTTP {exc.code}"
+            except Exception as exc:
+                last_err = str(exc)
+        return False, last_err
+
+    def _send_tweet_request(self, auth_header: str, text: str) -> tuple[bool, int, dict[str, Any]]:
         req = urllib.request.Request(
             X_TWEETS_URL,
             data=json.dumps({"text": text}).encode("utf-8"),
             headers={
-                "Authorization": auth_hdr,
+                "Authorization": auth_header,
                 "Content-Type": "application/json",
                 "User-Agent": "AlphaGate/1.0",
             },
@@ -149,9 +235,72 @@ class SocialAutoPoster:
         )
         try:
             with urllib.request.urlopen(req, timeout=10, context=self._ctx) as resp:
-                return 200 <= resp.status < 300
-        except Exception:
+                body = json.loads(resp.read().decode("utf-8"))
+                return True, resp.status, body
+        except urllib.error.HTTPError as exc:
+            try:
+                err_txt = exc.read().decode("utf-8", errors="ignore")[:240]
+            except Exception:
+                err_txt = str(exc)
+            return False, exc.code, {"error": err_txt}
+        except Exception as exc:
+            return False, 0, {"error": str(exc)}
+
+    def post_to_x(self, text: str) -> bool:
+        if self._x_poster_fn is not None:
+            ok = bool(self._x_poster_fn(text))
+            self.last_x_info = {"mode": "mock", "ok": ok}
+            return ok
+        if not self.x_enabled:
             return False
+
+        # Mode A: OAuth 2.0 User Context Bearer + Auto-Refresh
+        if self._has_oauth2:
+            state = self._get_oauth2_state()
+            if state.get("refresh_token") and time.time() >= float(state.get("expires_at") or 0.0):
+                self.refresh_oauth2_token()
+                state = self._get_oauth2_state()
+            at = str(state.get("access_token") or "").strip()
+            if at:
+                ok, code, body = self._send_tweet_request(f"Bearer {at}", text)
+                if not ok and code == 401 and state.get("refresh_token"):
+                    ref_ok, _ = self.refresh_oauth2_token()
+                    if ref_ok:
+                        state = self._get_oauth2_state()
+                        at2 = str(state.get("access_token") or "").strip()
+                        if at2:
+                            ok, code, body = self._send_tweet_request(f"Bearer {at2}", text)
+                self.last_x_info = {
+                    "mode": "oauth2",
+                    "status": code,
+                    "tweet_id": ((body.get("data") or {}).get("id") if isinstance(body, dict) else None),
+                    "error": body.get("error") if not ok else None,
+                }
+                if ok:
+                    return True
+                if not self._has_oauth1:
+                    return False
+
+        # Mode B: OAuth 1.0a
+        if self._has_oauth1:
+            s = self.settings
+            auth_hdr = build_oauth1_auth_header(
+                "POST",
+                X_TWEETS_URL,
+                s.x_api_key,
+                s.x_api_secret,
+                s.x_access_token,
+                s.x_access_secret,
+            )
+            ok, code, body = self._send_tweet_request(auth_hdr, text)
+            self.last_x_info = {
+                "mode": "oauth1",
+                "status": code,
+                "tweet_id": ((body.get("data") or {}).get("id") if isinstance(body, dict) else None),
+                "error": body.get("error") if not ok else None,
+            }
+            return ok
+        return False
 
     def post_next_spotlight(self) -> dict[str, Any]:
         if not self.enabled:
@@ -189,6 +338,7 @@ class SocialAutoPoster:
             "symbol": rep["symbol"],
             "mint": mint,
             "x_ok": x_ok,
+            "x_info": dict(self.last_x_info),
             "tg_ok": tg_ok,
             "x_text": x_text,
         }
