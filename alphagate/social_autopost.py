@@ -187,6 +187,10 @@ def format_tg_channel_post(rep: dict[str, Any], base_url: str) -> tuple[str, dic
 
     base = base_url.rstrip("/")
     term_url = f"{base}/?token={urllib.parse.quote(mint or sym)}"
+    phantom_url = (
+        f"https://phantom.app/ul/browse/{urllib.parse.quote(term_url + '&inapp=1', safe='')}"
+        f"?ref={urllib.parse.quote(base, safe='')}"
+    )
     row1 = (
         [{"text": "🏃 Sell / 逃生賣出", "url": term_url}]
         if guard == "BLOCK"
@@ -197,6 +201,7 @@ def format_tg_channel_post(rep: dict[str, Any], base_url: str) -> tuple[str, dic
     )
     markup = {
         "inline_keyboard": [
+            [{"text": f"👻 Phantom App 一鍵買賣 ${sym}", "url": phantom_url}],
             row1,
             [
                 {"text": "🤖 Check Any Coin Bot", "url": "https://t.me/AlphaGateSol_bot"},
@@ -255,7 +260,11 @@ class SocialAutoPoster:
     def _get_oauth2_state(self) -> dict[str, Any]:
         s = self.settings
         saved = self.store.kv_get("x_oauth2")
-        if isinstance(saved, dict) and saved.get("source") == "pkce" and saved.get("access_token"):
+        if (
+            isinstance(saved, dict)
+            and saved.get("access_token")
+            and (saved.get("source") == "pkce" or saved.get("seed_hash") == "pkce")
+        ):
             return saved
         seed_src = (s.x_oauth2_refresh_token or s.x_oauth2_access_token or "").strip()
         seed_hash = hashlib.sha256(seed_src.encode("utf-8")).hexdigest()[:16] if seed_src else ""
@@ -411,10 +420,12 @@ class SocialAutoPoster:
                 exp_in = int(data.get("expires_in") or 7200)
                 if new_at:
                     new_state = {
+                        "source": state.get("source") or ("pkce" if state.get("seed_hash") == "pkce" else "env"),
                         "seed_hash": state.get("seed_hash", ""),
                         "client_id": cid,
                         "access_token": new_at,
                         "refresh_token": new_rt,
+                        "scope": state.get("scope", ""),
                         "expires_at": time.time() + max(300, exp_in - 180),
                     }
                     self.store.kv_set("x_oauth2", new_state)

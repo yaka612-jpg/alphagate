@@ -61,7 +61,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "alphagate_full_trap_dossier",
-        "description": "[PAID: 1.00 USDC or equivalent native SOL via x402, or 1 API Credit] Full 4-step Solana RPC Token-2022 audit (permanentDelegate, transferFee, mint/freeze authority), Top-10 whale concentration, wash-trade check, and Kyle's Lambda exit slippage.",
+        "description": "[PAID: 0.15 USDC or ~0.001 native SOL via x402, or 1 API Credit] Full 4-step Solana RPC Token-2022 audit (permanentDelegate, transferFee, mint/freeze authority), Top-10 whale wallet breakdown, wash-trade check, and 4-tier ($500-$10K) Kyle's Lambda exit slippage ladder.",
         "inputSchema": {
             "type": "object",
             "properties": {

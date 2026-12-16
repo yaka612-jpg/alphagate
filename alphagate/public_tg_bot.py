@@ -87,6 +87,10 @@ def format_tg_report_card(rep: dict[str, Any], lang: str, base_url: str) -> tupl
 
     base = base_url.rstrip("/")
     term_url = f"{base}/{norm}?token={urllib.parse.quote(mint or sym)}"
+    phantom_url = (
+        f"https://phantom.app/ul/browse/{urllib.parse.quote(term_url + '&inapp=1', safe='')}"
+        f"?ref={urllib.parse.quote(base, safe='')}"
+    )
     buy_lbl = ui["tab_buy_tpl"].format(symbol=sym)
     sell_lbl = ui["tab_sell_tpl"]
     row1 = (
@@ -96,6 +100,7 @@ def format_tg_report_card(rep: dict[str, Any], lang: str, base_url: str) -> tupl
     )
     markup = {
         "inline_keyboard": [
+            [{"text": f"👻 Phantom App ({sym})", "url": phantom_url}],
             row1,
             [
                 {"text": "📊 DexScreener", "url": f"https://dexscreener.com/solana/{mint}"},

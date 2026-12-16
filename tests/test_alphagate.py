@@ -120,6 +120,24 @@ class MockRPCClient:
     def get_top10_whale_pct(self, mint: str, supply_raw: Any = None) -> float:
         return 72.5 if mint == TRAP_MINT else 18.2
 
+    def get_top10_whale_accounts(self, mint: str, supply_raw: Any = None) -> list[dict[str, Any]]:
+        return [
+            {
+                "rank": 1,
+                "address": "8xKpWhale1111111111111111111111111111119mQv",
+                "ui_amount": 248_000_000.0,
+                "pct_of_supply": 24.8 if mint == TRAP_MINT else 7.4,
+                "solscan_url": "https://solscan.io/account/8xKpWhale1111111111111111111111111111119mQv",
+            },
+            {
+                "rank": 2,
+                "address": "4vBnWhale2222222222222222222222222222223pLw",
+                "ui_amount": 114_000_000.0,
+                "pct_of_supply": 11.4 if mint == TRAP_MINT else 4.1,
+                "solscan_url": "https://solscan.io/account/4vBnWhale2222222222222222222222222222223pLw",
+            },
+        ]
+
 
 def _mock_market_fetcher(mint: str) -> dict[str, Any]:
     if mint == TRAP_MINT:
@@ -342,38 +360,40 @@ class AlphaGateTestSuite(unittest.TestCase):
         accept = payload["accepts"][0]
         self.assertEqual(accept["payTo"], TEST_MERCHANT)
         self.assertEqual(accept["asset"], self.settings.usdc_mint)
-        self.assertEqual(accept["maxAmountRequired"], "1000000")  # 1.00 USDC
+        self.assertEqual(accept["maxAmountRequired"], "150000")  # 0.15 USDC impulse micro-pay
         sol_accept = payload["accepts"][1]
         self.assertEqual(sol_accept["payTo"], TEST_MERCHANT)
         self.assertEqual(sol_accept["extra"]["symbol"], "SOL")
-        self.assertGreater(int(sol_accept["maxAmountRequired"]), 1_000_000)
+        self.assertGreater(int(sol_accept["maxAmountRequired"]), 100_000)
 
     def test_05_x402_payment_unlocks_and_blocks_replay(self) -> None:
-        # Old 0.50 USDC underpayment must be rejected now that price is 1.00 USDC
+        # 0.05 USDC underpayment must be rejected when dossier price is 0.15 USDC
         under_sig = "5x402Underpaid050Signature00000000000000000000000000000000000000"
-        self.rpc.register_usdc_tx(under_sig, 0.50)
+        self.rpc.register_usdc_tx(under_sig, 0.05)
         st_u, _, _ = self._req(f"/api/pro/dossier?token={TRAP_MINT}", headers={"X-Payment-Signature": under_sig})
         self.assertEqual(st_u, 402)
 
         sig = "5x402ValidSolanaSignature11111111111111111111111111111111111111111"
-        self.rpc.register_usdc_tx(sig, 1.00)
+        self.rpc.register_usdc_tx(sig, 0.15)
 
-        # First call succeeds via X-Payment-Signature
+        # First call succeeds via X-Payment-Signature and returns Top-10 whale accounts + 4-tier exit ladder
         st1, _, raw1 = self._req(f"/api/pro/dossier?token={TRAP_MINT}&lang=zh-TW", headers={"X-Payment-Signature": sig})
         self.assertEqual(st1, 200)
         dossier = json.loads(raw1)
         self.assertEqual(dossier["swap_guard"], "BLOCK")
         self.assertIn("permanent_delegate", dossier["risk_flag_keys"])
         self.assertEqual(dossier["billing"]["auth_mode"], "x402_usdc")
+        self.assertGreaterEqual(len(dossier["top10_whales"]), 2)
+        self.assertEqual(len(dossier["exit_slippage_ladder"]), 4)
 
         # Second call with exact same signature MUST be rejected (Replay Protection!)
         st2, _, raw2 = self._req(f"/api/pro/dossier?token={TRAP_MINT}", headers={"X-Payment-Signature": sig})
         self.assertEqual(st2, 402)
         self.assertIn("Replay rejected", json.loads(raw2)["error"])
 
-        # Direct native SOL payment (~0.0052 SOL at $195/SOL >= 1.00 USDC) also unlocks & blocks replay!
+        # Direct native SOL micro-payment (~0.0008 SOL at $195/SOL >= 0.15 USDC) also unlocks & blocks replay!
         sol_sig = "5x402NativeSolSignature99999999999999999999999999999999999999999"
-        self.rpc.register_sol_tx(sol_sig, 0.0052)
+        self.rpc.register_sol_tx(sol_sig, 0.00085)
         st_s1, _, raw_s1 = self._req(f"/api/pro/dossier?token={TRAP_MINT}&lang=zh-TW", headers={"X-Payment-Signature": sol_sig})
         self.assertEqual(st_s1, 200)
         d_sol = json.loads(raw_s1)
@@ -474,9 +494,9 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertTrue(res_p["isError"])
         self.assertIn("x402Version", res_p["content"][0]["text"])
 
-        # Paid tool with valid 1.00 USDC payment_signature succeeds
+        # Paid tool with valid 0.15 USDC payment_signature succeeds
         sig = "5McpPaidSig555555555555555555555555555555555555555555555555555555"
-        self.rpc.register_usdc_tx(sig, 1.00)
+        self.rpc.register_usdc_tx(sig, 0.15)
         st_ok, _, raw_ok = self._req(
             "/mcp",
             method="POST",
@@ -485,9 +505,9 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertEqual(st_ok, 200)
         self.assertFalse(json.loads(raw_ok)["result"].get("isError", False))
 
-        # Paid tool with direct native SOL payment_signature also succeeds
+        # Paid tool with direct native SOL micro-payment_signature also succeeds
         sol_sig = "5McpPaidSolSig77777777777777777777777777777777777777777777777777"
-        self.rpc.register_sol_tx(sol_sig, 0.0052)
+        self.rpc.register_sol_tx(sol_sig, 0.00085)
         st_ok2, _, raw_ok2 = self._req(
             "/mcp",
             method="POST",
@@ -503,6 +523,8 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertIn('<html lang="ko">', html_ko)
         self.assertIn('hreflang="vi"', html_ko)
         self.assertIn("솔라나 스캠 검사", html_ko)
+        self.assertIn("https://phantom.app/ul/browse/", html_ko)
+        self.assertNotIn("https://jup.ag/swap/", html_ko)
 
         st_vi, _, raw_vi = self._req("/report/vi/NVDAx")
         self.assertEqual(st_vi, 200)
@@ -526,7 +548,7 @@ class AlphaGateTestSuite(unittest.TestCase):
 
     def test_11_micropay_build_tx_all_plans(self) -> None:
         expected = {
-            "x402_dossier": 1.00,
+            "x402_dossier": 0.15,
             "x402_alpha": 0.03,
             "x402_polyquant": 0.05,
             "credit_pack": 10.0,
@@ -549,8 +571,8 @@ class AlphaGateTestSuite(unittest.TestCase):
         sol_data = json.loads(raw_sol)
         self.assertEqual(sol_data["currency"], "SOL")
         self.assertEqual(sol_data["mode"], "unsigned_sol_tx")
-        self.assertGreater(sol_data["amount_sol"], 0.001)
-        self.assertGreater(sol_data["lamports"], 1_000_000)
+        self.assertGreater(sol_data["amount_sol"], 0.0005)
+        self.assertGreater(sol_data["lamports"], 500_000)
         tx_bytes = base64.b64decode(sol_data["transaction"])
         # 1 signature (1 + 64 bytes) + legacy header [1, 0, 2] (payer, dst, sys, memo)
         self.assertEqual(tx_bytes[0], 1)
@@ -900,6 +922,78 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertIn("code_challenge_method=S256", auth_url)
         st_cb, _, _ = self._req("/callback?state=invalid_state&code=fake_code")
         self.assertEqual(st_cb, 403)
+
+    def test_17_conversion_upgrade_pkce_refresh_persistence_and_safe_alternatives(self) -> None:
+        from unittest.mock import patch
+
+        # 1. Trap scan recommends clean safe_alternatives (never recommending TRAP_MINT itself)
+        st, _, raw = self._req(f"/api/free/quick-audit?token={TRAP_MINT}&lang=zh-TW")
+        self.assertEqual(st, 200)
+        rep = json.loads(raw)
+        alts = rep.get("safe_alternatives") or []
+        self.assertGreaterEqual(len(alts), 1)
+        self.assertTrue(all(a["mint"] != TRAP_MINT for a in alts))
+
+        # 2. Micro-pay unsigned SOL tx builder works for 0.15 USDC (~0.000769 SOL) dossier unlock
+        st_tx, _, raw_tx = self._req(
+            "/api/pay/build-tx",
+            method="POST",
+            body={"plan": "x402_dossier", "currency": "SOL", "payer": TEST_PAYER, "lang": "zh-TW"},
+        )
+        self.assertEqual(st_tx, 200)
+        tx_pack = json.loads(raw_tx)
+        self.assertEqual(tx_pack["currency"], "SOL")
+        self.assertEqual(tx_pack["amount_usdc"], 0.15)
+        self.assertIsNotNone(tx_pack["transaction"])
+
+        # 3. PKCE OAuth 2.0 state MUST survive consecutive 2-hour refreshes even if stale .env tokens exist
+        self.settings.x_oauth2_client_id = "pkce_cid_123"
+        self.settings.x_oauth2_client_secret = "pkce_csec_456"
+        self.settings.x_oauth2_access_token = "stale_env_access_token"
+        self.settings.x_oauth2_refresh_token = "stale_env_refresh_token"
+        self.store.kv_set(
+            "x_oauth2",
+            {
+                "source": "pkce",
+                "seed_hash": "pkce",
+                "client_id": "pkce_cid_123",
+                "access_token": "pkce_at_0",
+                "refresh_token": "pkce_rt_0",
+                "scope": "tweet.read tweet.write users.read offline.access",
+                "expires_at": time.time() - 10,
+            },
+        )
+
+        class _FakeResp:
+            def __init__(self, payload: dict[str, Any]) -> None:
+                self._raw = json.dumps(payload).encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._raw
+
+            def __enter__(self) -> "_FakeResp":
+                return self
+
+            def __exit__(self, *args: Any) -> None:
+                return None
+
+        seq = [
+            {"access_token": "pkce_at_1", "refresh_token": "pkce_rt_1", "expires_in": 7200},
+            {"access_token": "pkce_at_2", "refresh_token": "pkce_rt_2", "expires_in": 7200},
+        ]
+        with patch("urllib.request.urlopen", side_effect=[_FakeResp(seq[0]), _FakeResp(seq[1])]):
+            ok1, _ = self.app.social_autopost.refresh_oauth2_token()
+            self.assertTrue(ok1)
+            st1 = self.app.social_autopost._get_oauth2_state()
+            self.assertEqual(st1["source"], "pkce")
+            self.assertEqual(st1["access_token"], "pkce_at_1")
+
+            ok2, _ = self.app.social_autopost.refresh_oauth2_token()
+            self.assertTrue(ok2)
+            st2 = self.app.social_autopost._get_oauth2_state()
+            self.assertEqual(st2["source"], "pkce")
+            self.assertEqual(st2["access_token"], "pkce_at_2")
+            self.assertEqual(st2["refresh_token"], "pkce_rt_2")
 
 
 if __name__ == "__main__":

@@ -475,23 +475,100 @@ class AlphaGateEngines:
             )
         return swap
 
+    def pick_safe_alternatives(self, exclude_mint: str, limit: int = 3) -> list[dict[str, Any]]:
+        """Return up to `limit` liquid, non-blocked trending movers for instant swap redirection."""
+        candidates = list(self.pick_spotlight_tokens(limit=10))
+        seen = {str(exclude_mint or "").strip()}
+        picks: list[dict[str, Any]] = []
+
+        for sym_key in ("BONK", "WIF", "JUP"):
+            meta = KNOWN_TOKENS.get(sym_key)
+            if meta:
+                candidates.append(
+                    {
+                        "mint": meta["mint"],
+                        "symbol": meta["symbol"],
+                        "name": meta["name"],
+                        "price_usd": meta["ref_price"],
+                        "tvl_usd": meta["tvl"],
+                        "volume_24h_usd": round(meta["tvl"] * 0.45, 2),
+                        "is_new_pool": False,
+                    }
+                )
+
+        for it in candidates:
+            m = str(it.get("mint") or "").strip()
+            if not m or m in seen:
+                continue
+            seen.add(m)
+            tvl = _safe_float(it.get("tvl_usd"))
+            vol = _safe_float(it.get("volume_24h_usd"))
+            if tvl < 15_000.0:
+                continue
+            cached_rpc = self.store.cache_get(f"rpc_audit:{m}")
+            est_score = 88
+            if isinstance(cached_rpc, dict):
+                exts = set(cached_rpc.get("extensions") or [])
+                if "permanentDelegate" in exts or "nonTransferable" in exts:
+                    continue
+                pen = 0
+                if "transferFeeConfig" in exts:
+                    pen += 22
+                if cached_rpc.get("mint_authority"):
+                    pen += 18
+                if cached_rpc.get("freeze_authority"):
+                    pen += 18
+                if _safe_float(cached_rpc.get("top10_whales_pct"), 22.0) >= 55.0:
+                    pen += 18
+                if tvl > 0 and (vol / tvl) >= 30.0:
+                    pen += 20
+                est_score = max(0, 100 - pen)
+                if est_score < 65:
+                    continue
+            elif tvl > 0 and (vol / tvl) >= 30.0:
+                continue
+
+            picks.append(
+                {
+                    "mint": m,
+                    "symbol": str(it.get("symbol") or m[:6]),
+                    "name": str(it.get("name") or it.get("symbol") or m[:6]),
+                    "price_usd": _safe_float(it.get("price_usd")),
+                    "tvl_usd": round(tvl, 2),
+                    "volume_24h_usd": round(vol, 2),
+                    "is_new_pool": bool(it.get("is_new_pool")),
+                    "est_safety_score": est_score,
+                }
+            )
+            if len(picks) >= limit:
+                break
+        return picks
+
     def quick_risk_preview(self, token_query: str, lang: str = "en") -> dict[str, Any]:
         """FREE full 6-point on-chain risk report + Jupiter Buy/Sell Safe Swap metadata."""
         norm_lang = resolve_lang(query_lang=lang)
         core = self._compute_core_audit(token_query, trade_size_usd=5000.0, lang=norm_lang)
         swap_allowed = core["swap_guard"] != "BLOCK"
+        base = self.settings.public_base_url.rstrip("/")
+        term_url = f"{base}/{norm_lang}?token={urllib.parse.quote(core['mint'])}&inapp=1"
+        phantom_deep_url = (
+            f"https://phantom.app/ul/browse/{urllib.parse.quote(term_url, safe='')}"
+            f"?ref={urllib.parse.quote(base, safe='')}"
+        )
         monetized_swap = (
             {
                 "enabled": True,
                 "platform_fee_bps": self.settings.jupiter_fee_bps,
-                "blink_url": f"{self.settings.public_base_url}/api/actions/swap?mint={core['mint']}&amount_usd=100&lang={norm_lang}",
+                "blink_url": f"{base}/api/actions/swap?mint={core['mint']}&amount_usd=100&lang={norm_lang}",
                 "build_endpoint": "/api/swap/build",
+                "phantom_deep_url": phantom_deep_url,
                 "jupiter_web_url": f"https://jup.ag/swap/{SOL_MINT}-{core['mint']}",
             }
             if swap_allowed
             else {"enabled": False, "reason": "Blocked by AlphaGate Pre-Trade Guard"}
         )
 
+        sol_px = max(20.0, self.get_sol_price_usd())
         preview = {
             "tier": "free_full_report",
             "lang": norm_lang,
@@ -519,23 +596,65 @@ class AlphaGateEngines:
             "attestation_sha256": core["attestation_sha256"],
             "hidden_flags_count": 0,
             "unlock_x402_price_usdc": self.settings.x402_price_dossier_usdc,
-            "unlock_x402_price_sol": round(self.settings.x402_price_dossier_usdc / self.get_sol_price_usd(), 6),
+            "unlock_x402_price_sol": round(self.settings.x402_price_dossier_usdc / sol_px, 6),
             "unlock_endpoint": f"/api/pro/dossier?token={core['mint']}&lang={norm_lang}",
-            "seo_report_url": f"{self.settings.public_base_url}/report/{norm_lang}/{core['symbol']}",
+            "seo_report_url": f"{base}/report/{norm_lang}/{core['symbol']}",
             "monetized_swap": monetized_swap,
+            "safe_alternatives": self.pick_safe_alternatives(core["mint"], limit=3),
             "data_source": core["data_source"],
         }
         preview["localized_summary"] = localize_audit_summary(preview, norm_lang)
         return preview
 
     def full_trap_dossier(self, token_query: str, trade_size_usd: float = 5000.0, lang: str = "en") -> dict[str, Any]:
-        """PAID (0.02 USDC / 1 Credit) full 4-step on-chain security dossier."""
+        """PAID (0.15 USDC / ~0.001 SOL / 1 Credit) full Top-10 whale wallets & 4-tier exit impact dossier."""
         norm_lang = resolve_lang(query_lang=lang)
         core = self._compute_core_audit(token_query, trade_size_usd=trade_size_usd, lang=norm_lang)
         core["tier"] = "paid_full_dossier"
         core["lang"] = norm_lang
         core["localized_flags"] = localize_risk_flags(core["risk_flag_keys"], norm_lang)
         core["localized_summary"] = localize_audit_summary(core, norm_lang)
+
+        mint = core["mint"]
+        whale_cache_key = f"whale_accts:{mint}"
+        whales = self.store.cache_get(whale_cache_key)
+        if whales is None:
+            whales = []
+            if hasattr(self.rpc, "get_top10_whale_accounts"):
+                try:
+                    whales = list(self.rpc.get_top10_whale_accounts(mint) or [])
+                except Exception:
+                    whales = []
+            self.store.cache_set(whale_cache_key, whales, self.settings.cache_ttl_sec)
+
+        core["top10_whales"] = whales
+        core["top1_whale_pct"] = round(float(whales[0]["pct_of_supply"]), 2) if whales else round(float(core["top10_whales_pct"]) * 0.32, 2)
+        core["top3_whales_pct"] = (
+            round(sum(float(w.get("pct_of_supply") or 0.0) for w in whales[:3]), 2)
+            if whales
+            else round(float(core["top10_whales_pct"]) * 0.62, 2)
+        )
+
+        tvl = _safe_float(core.get("tvl_usd"))
+        ladder: list[dict[str, Any]] = []
+        for sz in (500.0, 2000.0, 5000.0, 10000.0):
+            if tvl > 0:
+                sbps = round(min(4500.0, (sz / max(1000.0, tvl)) * 18000.0 + 18.0), 1)
+            else:
+                sbps = 1200.0
+            spct = round(sbps / 100.0, 2)
+            net_usd = round(sz * max(0.0, 1.0 - sbps / 10000.0), 2)
+            risk_lvl = "LOW" if spct < 2.0 else ("MEDIUM" if spct < 6.0 else "HIGH")
+            ladder.append(
+                {
+                    "trade_size_usd": sz,
+                    "est_slippage_pct": spct,
+                    "est_net_usd": net_usd,
+                    "risk_level": risk_lvl,
+                }
+            )
+        core["exit_slippage_ladder"] = ladder
+
         if core["swap_guard"] != "BLOCK":
             core["monetized_swap"] = {
                 "enabled": True,

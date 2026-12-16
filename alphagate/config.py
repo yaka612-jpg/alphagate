@@ -71,7 +71,7 @@ class Settings:
     jupiter_referral_account: str = ""
     jupiter_fee_bps: int = 50
 
-    x402_price_dossier_usdc: float = 1.00
+    x402_price_dossier_usdc: float = 0.15
     x402_price_alpha_usdc: float = 0.03
     x402_price_polyquant_usdc: float = 0.05
     credit_pack_usdc: float = 10.00
@@ -158,7 +158,7 @@ def load_settings(env_file: Path | None = None) -> Settings:
         merchant_solana_wallet=_env_str(dotenv, "MERCHANT_SOLANA_WALLET", ""),
         jupiter_referral_account=_env_str(dotenv, "JUPITER_REFERRAL_ACCOUNT", ""),
         jupiter_fee_bps=max(0, min(255, _env_int(dotenv, "JUPITER_FEE_BPS", 50))),
-        x402_price_dossier_usdc=_env_float(dotenv, "X402_PRICE_DOSSIER_USDC", 1.00),
+        x402_price_dossier_usdc=_env_float(dotenv, "X402_PRICE_DOSSIER_USDC", 0.15),
         x402_price_alpha_usdc=_env_float(dotenv, "X402_PRICE_ALPHA_USDC", 0.03),
         x402_price_polyquant_usdc=_env_float(dotenv, "X402_PRICE_POLYQUANT_USDC", 0.05),
         credit_pack_usdc=_env_float(dotenv, "CREDIT_PACK_USDC", 10.00),

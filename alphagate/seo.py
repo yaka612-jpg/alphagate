@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import json
+import urllib.parse
 from typing import Any
 
 from .i18n import LANG_META, SUPPORTED_LANGS, UI_STRINGS, resolve_lang
@@ -42,10 +43,15 @@ def render_seo_token_report_html(
 
     guard_color = "#10b981" if guard == "ALLOW" else ("#f59e0b" if guard == "WARN" else "#ef4444")
     swap_info = preview.get("monetized_swap") or {}
+    term_url = f"{base}/{norm}?token={urllib.parse.quote(mint or symbol)}"
+    phantom_deep_url = (
+        f"https://phantom.app/ul/browse/{urllib.parse.quote(term_url + '&inapp=1', safe='')}"
+        f"?ref={urllib.parse.quote(base, safe='')}"
+    )
     if swap_info.get("enabled"):
         swap_cta_html = (
-            f'<a class="btn primary" href="{html.escape(str(swap_info.get("jupiter_web_url", "https://jup.ag")))}" '
-            f'target="_blank" rel="noopener">{html.escape(ui["cta_swap_safe"])} ({swap_info.get("platform_fee_bps", 50)} bps Guard)</a>'
+            f'<a class="btn secondary" href="{html.escape(phantom_deep_url)}" '
+            f'rel="noopener">👻 Phantom App ({swap_info.get("platform_fee_bps", 50)} bps Guard)</a>'
         )
     else:
         swap_cta_html = f'<div class="block-banner">{html.escape(ui["block_no_swap"])}</div>'
