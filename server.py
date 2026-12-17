@@ -24,8 +24,10 @@ def main() -> None:
             time.sleep(2.0)
             app.public_tg_bot.register_webhook()
         threading.Thread(target=_reg_wh, name="alphagate-tg-webhook-reg", daemon=True).start()
-    if app.social_autopost.enabled:
+    if app.social_autopost.enabled and settings.social_autopost_enabled:
         start_social_autoposter(app.social_autopost, settings.social_autopost_interval_sec)
+    else:
+        print("Social autoposter paused (ENABLE_SOCIAL_AUTOPOST=false or not configured)")
     httpd = ThreadingHTTPServer((settings.host, settings.port), make_handler(app))
     print(f"AlphaGate listening on http://{settings.host}:{settings.port}")
     print(f"Cluster: {settings.solana_cluster} | Live wallet configured: {settings.live_wallet_configured}")

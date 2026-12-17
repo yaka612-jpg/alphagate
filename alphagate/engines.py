@@ -74,12 +74,14 @@ class AlphaGateEngines:
         rpc_client: SolanaRPCClient | None = None,
         market_fetcher: Any = None,
         swap_builder: Any = None,
+        quote_fetcher: Any = None,
     ) -> None:
         self.settings = settings
         self.store = store
         self.rpc = rpc_client or SolanaRPCClient(settings.solana_rpc_url)
         self._market_fetcher = market_fetcher
         self._swap_builder = swap_builder
+        self._quote_fetcher = quote_fetcher
         self._ctx = _ssl_context()
 
     def resolve_token(self, token_query: str) -> tuple[str, str, dict[str, Any]]:
@@ -108,14 +110,47 @@ class AlphaGateEngines:
             return q, q[:6], {"symbol": q[:6], "name": f"Solana Token {q[:6]}", "mint": q, "ref_price": 0.0, "tvl": 0.0}
         raise ValueError(f"Unknown token symbol or invalid Solana mint address: {token_query}")
 
+    def _fetch_jupiter_sol_price(self) -> float:
+        for url in (
+            f"https://lite-api.jup.ag/price/v3?ids={SOL_MINT}",
+            f"https://lite-api.jup.ag/price/v2?ids={SOL_MINT}",
+        ):
+            try:
+                req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "AlphaGate/1.0"})
+                with urllib.request.urlopen(req, timeout=6, context=self._ctx) as resp:
+                    raw = json.loads(resp.read().decode("utf-8"))
+                node = raw.get(SOL_MINT) or (raw.get("data") or {}).get(SOL_MINT) or {}
+                px = _safe_float(node.get("usdPrice"), _safe_float(node.get("price")))
+                if px > 0:
+                    return px
+            except Exception:
+                continue
+        return 0.0
+
     def get_sol_price_usd(self) -> float:
-        """Return cached live SOL/USD price clamped to a safe sanity band."""
-        try:
-            snap = self._fetch_pool_snapshot(SOL_MINT, KNOWN_TOKENS["SOL"])
-            price = _safe_float(snap.get("price_usd"), KNOWN_TOKENS["SOL"]["ref_price"])
-        except Exception:
-            price = KNOWN_TOKENS["SOL"]["ref_price"]
-        return round(max(20.0, min(5000.0, price if price > 0 else 195.0)), 2)
+        """Stable SOL/USD: Jupiter Price API -> live pool -> last known good price (never silently jumps to a stale constant)."""
+        cached = self.store.cache_get("sol_px_live")
+        if cached:
+            return float(cached)
+        price = 0.0
+        if self._market_fetcher is None:
+            price = self._fetch_jupiter_sol_price()
+        if price <= 0:
+            try:
+                snap = self._fetch_pool_snapshot(SOL_MINT, KNOWN_TOKENS["SOL"])
+                if snap.get("data_source") == "live":
+                    price = _safe_float(snap.get("price_usd"))
+            except Exception:
+                price = 0.0
+        if 5.0 < price < 5000.0:
+            price = round(price, 2)
+            self.store.cache_set("sol_px_live", price, ttl_sec=60.0)
+            self.store.kv_set("sol_px_last_good", {"price": price, "ts": time.time()})
+            return price
+        last = self.store.kv_get("sol_px_last_good")
+        if isinstance(last, dict) and _safe_float(last.get("price")) > 0:
+            return round(_safe_float(last.get("price")), 2)
+        return float(KNOWN_TOKENS["SOL"]["ref_price"])
 
     def pick_spotlight_tokens(self, limit: int = 8) -> list[dict[str, Any]]:
         """Rank freshest high-turnover new Solana coins (excluding old blue-chips) for homepage entry."""
@@ -169,12 +204,50 @@ class AlphaGateEngines:
                     break
         return selected
 
+    def _fetch_dexscreener_snapshot(self, mint: str, meta: dict[str, Any]) -> dict[str, Any] | None:
+        """Secondary live market source (DexScreener public API) when GeckoTerminal is rate-limited."""
+        try:
+            req = urllib.request.Request(
+                f"https://api.dexscreener.com/tokens/v1/solana/{mint}",
+                headers={"Accept": "application/json", "User-Agent": "AlphaGate/1.0"},
+            )
+            with urllib.request.urlopen(req, timeout=8, context=self._ctx) as resp:
+                pairs = json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            return None
+        if isinstance(pairs, dict):
+            pairs = pairs.get("pairs") or []
+        best = None
+        best_liq = -1.0
+        for p in pairs or []:
+            if str(((p.get("baseToken") or {}).get("address") or "")) != mint:
+                continue
+            liq = _safe_float((p.get("liquidity") or {}).get("usd"))
+            if liq > best_liq:
+                best_liq = liq
+                best = p
+        if not best:
+            return None
+        tx24 = ((best.get("txns") or {}).get("h24") or {})
+        base = best.get("baseToken") or {}
+        return {
+            "symbol": str(base.get("symbol") or meta.get("symbol") or mint[:6]),
+            "name": str(base.get("name") or meta.get("name") or mint[:6]),
+            "price_usd": _safe_float(best.get("priceUsd")),
+            "tvl_usd": _safe_float((best.get("liquidity") or {}).get("usd")),
+            "volume_24h_usd": _safe_float((best.get("volume") or {}).get("h24")),
+            "buys_24h": int(tx24.get("buys") or 0),
+            "sells_24h": int(tx24.get("sells") or 0),
+            "pool_address": str(best.get("pairAddress") or ""),
+            "data_source": "live",
+        }
+
     def _fetch_pool_snapshot(self, mint: str, meta: dict[str, Any]) -> dict[str, Any]:
         cache_key = f"pool:{mint}"
         cached = self.store.cache_get(cache_key)
         if cached is not None:
             out = dict(cached)
-            out["data_source"] = "cached"
+            out["from_cache"] = True
             return out
 
         if self._market_fetcher is not None:
@@ -231,54 +304,98 @@ class AlphaGateEngines:
         except Exception:
             snap = None
 
-        if snap is None:
-            ref_p = _safe_float(meta.get("ref_price"), 1.0)
-            ref_tvl = _safe_float(meta.get("tvl"), 250_000.0)
-            snap = {
-                "symbol": str(meta.get("symbol") or mint[:6]),
-                "name": str(meta.get("name") or mint[:6]),
-                "price_usd": ref_p,
-                "tvl_usd": ref_tvl,
-                "volume_24h_usd": round(ref_tvl * 0.42, 2),
-                "buys_24h": 420,
-                "sells_24h": 390,
-                "pool_address": "",
-                "data_source": "fallback_estimate",
-            }
+        if snap is None and self._market_fetcher is None:
+            snap = self._fetch_dexscreener_snapshot(mint, meta)
 
-        self.store.cache_set(cache_key, snap, self.settings.cache_ttl_sec)
+        if snap is None:
+            if mint in MINT_TO_META:
+                # Curated blue-chip / RWA: reference estimate, explicitly marked as NOT live-verified
+                ref_p = _safe_float(meta.get("ref_price"), 1.0)
+                ref_tvl = _safe_float(meta.get("tvl"), 250_000.0)
+                snap = {
+                    "symbol": str(meta.get("symbol") or mint[:6]),
+                    "name": str(meta.get("name") or mint[:6]),
+                    "price_usd": ref_p,
+                    "tvl_usd": ref_tvl,
+                    "volume_24h_usd": round(ref_tvl * 0.42, 2),
+                    "buys_24h": 0,
+                    "sells_24h": 0,
+                    "pool_address": "",
+                    "data_source": "fallback_estimate",
+                }
+            else:
+                # Unknown / new token: NEVER fabricate liquidity numbers
+                snap = {
+                    "symbol": str(meta.get("symbol") or mint[:6]),
+                    "name": str(meta.get("name") or mint[:6]),
+                    "price_usd": 0.0,
+                    "tvl_usd": 0.0,
+                    "volume_24h_usd": 0.0,
+                    "buys_24h": 0,
+                    "sells_24h": 0,
+                    "pool_address": "",
+                    "data_source": "unavailable",
+                }
+
+        ttl = self.settings.cache_ttl_sec if snap.get("data_source") == "live" else 15.0
+        self.store.cache_set(cache_key, snap, ttl)
         return snap
 
     def _fetch_rpc_audit(self, mint: str) -> dict[str, Any]:
+        """Fetch mint/freeze/extensions and Top-10 holders SEPARATELY; never substitute 'safe' defaults on failure."""
         cache_key = f"rpc_audit:{mint}"
         cached = self.store.cache_get(cache_key)
-        if cached is not None:
+        if isinstance(cached, dict) and "mint_verified" in cached:
             return cached
+
+        result: dict[str, Any] = {
+            "onchain_rpc_verified": False,
+            "mint_verified": False,
+            "whales_verified": False,
+            "token_program": "unknown",
+            "is_token_2022": False,
+            "mint_authority": None,
+            "freeze_authority": None,
+            "decimals": 6,
+            "extensions": [],
+            "top10_whales_pct": None,
+        }
+        supply = None
         try:
             mint_info = self.rpc.inspect_mint_onchain(mint)
-            top10 = self.rpc.get_top10_whale_pct(mint, mint_info.get("supply"))
-            result = {
-                "onchain_rpc_verified": bool(mint_info.get("onchain_rpc_verified")),
-                "token_program": mint_info.get("token_program", "spl-token"),
-                "is_token_2022": bool(mint_info.get("is_token_2022")),
-                "mint_authority": mint_info.get("mint_authority"),
-                "freeze_authority": mint_info.get("freeze_authority"),
-                "decimals": int(mint_info.get("decimals") if mint_info.get("decimals") is not None else 6),
-                "extensions": list(mint_info.get("extensions") or []),
-                "top10_whales_pct": top10 if top10 is not None else 22.0,
-            }
+            if mint_info.get("onchain_rpc_verified"):
+                result.update(
+                    {
+                        "onchain_rpc_verified": True,
+                        "mint_verified": True,
+                        "token_program": mint_info.get("token_program", "spl-token"),
+                        "is_token_2022": bool(mint_info.get("is_token_2022")),
+                        "mint_authority": mint_info.get("mint_authority"),
+                        "freeze_authority": mint_info.get("freeze_authority"),
+                        "decimals": int(mint_info.get("decimals") if mint_info.get("decimals") is not None else 6),
+                        "extensions": list(mint_info.get("extensions") or []),
+                    }
+                )
+                supply = mint_info.get("supply")
         except Exception:
-            result = {
-                "onchain_rpc_verified": False,
-                "token_program": "spl-token",
-                "is_token_2022": False,
-                "mint_authority": None,
-                "freeze_authority": None,
-                "decimals": 6,
-                "extensions": [],
-                "top10_whales_pct": 24.0,
-            }
-        self.store.cache_set(cache_key, result, self.settings.cache_ttl_sec)
+            pass
+
+        if result["mint_verified"]:
+            if mint == SOL_MINT:
+                # Native SOL has no SPL holder concentration concept: not applicable, not a risk
+                result["whales_verified"] = True
+            else:
+                try:
+                    top10 = self.rpc.get_top10_whale_pct(mint, supply)
+                    if top10 is not None:
+                        result["top10_whales_pct"] = float(top10)
+                        result["whales_verified"] = True
+                except Exception:
+                    pass
+
+        fully = result["mint_verified"] and result["whales_verified"]
+        ttl = self.settings.cache_ttl_sec * 5 if fully else 20.0
+        self.store.cache_set(cache_key, result, ttl)
         return result
 
     def _compute_core_audit(self, token_query: str, trade_size_usd: float = 5000.0, lang: str = "en") -> dict[str, Any]:
@@ -287,6 +404,10 @@ class AlphaGateEngines:
         rpc = self._fetch_rpc_audit(mint)
         symbol = snap.get("symbol") or symbol
 
+        mint_ok = bool(rpc.get("mint_verified"))
+        whales_ok = bool(rpc.get("whales_verified"))
+        market_ok = snap.get("data_source") == "live"
+
         tvl = _safe_float(snap.get("tvl_usd"))
         vol24 = _safe_float(snap.get("volume_24h_usd"))
         buys = int(snap.get("buys_24h") or 0)
@@ -294,59 +415,83 @@ class AlphaGateEngines:
         txns = buys + sells
         vol_to_tvl = round(vol24 / tvl, 2) if tvl > 0 else 0.0
         buy_sell_skew = round(abs(buys - sells) / txns * 100.0, 1) if txns > 0 else 0.0
-        wash_flag = bool((vol_to_tvl >= 15.0 and txns < 250) or vol_to_tvl >= 30.0)
+        wash_flag = bool(market_ok and ((vol_to_tvl >= 15.0 and txns < 250) or vol_to_tvl >= 30.0))
 
         exts = set(rpc.get("extensions") or [])
-        top10 = _safe_float(rpc.get("top10_whales_pct"), 22.0)
+        top10_raw = rpc.get("top10_whales_pct")
+        top10: float | None = _safe_float(top10_raw) if (whales_ok and top10_raw is not None) else None
 
-        # Estimate round-trip exit slippage & Kyle's Lambda (bps per $1k)
-        if tvl > 0:
-            est_slippage_bps = round(min(4500.0, (trade_size_usd / max(1000.0, tvl)) * 18000.0 + 18.0), 1)
-        else:
-            est_slippage_bps = 1200.0
-        kyle_lambda_bps_per_1k = round(est_slippage_bps / max(0.5, trade_size_usd / 1000.0), 2)
+        # Estimate round-trip exit slippage & Kyle's Lambda (bps per $1k) ONLY from live market data
+        est_slippage_bps: float | None = None
+        kyle_lambda_bps_per_1k: float | None = None
+        if market_ok:
+            if tvl > 0:
+                est_slippage_bps = round(min(4500.0, (trade_size_usd / max(1000.0, tvl)) * 18000.0 + 18.0), 1)
+            else:
+                est_slippage_bps = 4500.0
+            kyle_lambda_bps_per_1k = round(est_slippage_bps / max(0.5, trade_size_usd / 1000.0), 2)
 
         flags: list[str] = []
         penalty = 0
         critical_block = False
 
-        if "permanentDelegate" in exts:
-            flags.append("permanent_delegate")
-            penalty += 55
-            critical_block = True
-        if "nonTransferable" in exts:
-            flags.append("non_transferable")
-            penalty += 60
-            critical_block = True
-        if "transferFeeConfig" in exts:
-            flags.append("transfer_fee")
-            penalty += 22
-        if rpc.get("mint_authority"):
-            flags.append("mint_authority_active")
-            penalty += 18
-        if rpc.get("freeze_authority"):
-            flags.append("freeze_authority_active")
-            penalty += 18
+        if mint_ok:
+            if "permanentDelegate" in exts:
+                flags.append("permanent_delegate")
+                penalty += 55
+                critical_block = True
+            if "nonTransferable" in exts:
+                flags.append("non_transferable")
+                penalty += 60
+                critical_block = True
+            if "transferFeeConfig" in exts:
+                flags.append("transfer_fee")
+                penalty += 22
+            if rpc.get("mint_authority"):
+                flags.append("mint_authority_active")
+                penalty += 18
+            if rpc.get("freeze_authority"):
+                flags.append("freeze_authority_active")
+                penalty += 18
+        else:
+            flags.append("onchain_unverified")
         if wash_flag:
             flags.append("wash_volume_anomaly")
             penalty += 20
-        if top10 >= 55.0:
+        if not whales_ok:
+            flags.append("whales_unverified")
+        elif top10 is not None and top10 >= 55.0:
             flags.append("whale_concentration_high")
             penalty += 18
-        if est_slippage_bps >= 350.0:
+        if not market_ok:
+            flags.append("market_data_unverified")
+        elif est_slippage_bps is not None and est_slippage_bps >= 350.0:
             flags.append("high_exit_slippage")
             penalty += 15
 
         safety_score = max(0, min(100, 100 - penalty))
-        if critical_block or safety_score < 40:
+        if not mint_ok:
+            safety_score = min(safety_score, 40)
+        if not whales_ok or not market_ok:
+            safety_score = min(safety_score, 70)
+
+        if critical_block or (mint_ok and safety_score < 40):
             guard = "BLOCK"
         elif safety_score < 75 or flags:
             guard = "WARN"
         else:
             guard = "ALLOW"
 
+        data_quality = {
+            "mint_verified": mint_ok,
+            "whales_verified": whales_ok,
+            "market_verified": market_ok,
+            "fully_verified": bool(mint_ok and whales_ok and market_ok),
+            "market_source": str(snap.get("data_source") or "unavailable"),
+        }
+
         attestation_payload = json.dumps(
-            {"mint": mint, "score": safety_score, "guard": guard, "flags": flags, "tvl": round(tvl, 2)},
+            {"mint": mint, "score": safety_score, "guard": guard, "flags": flags, "tvl": round(tvl, 2), "dq": data_quality},
             sort_keys=True,
         )
         attestation = hashlib.sha256(attestation_payload.encode("utf-8")).hexdigest()
@@ -374,7 +519,9 @@ class AlphaGateEngines:
             "est_exit_slippage_bps": est_slippage_bps,
             "kyle_lambda_bps_per_1k": kyle_lambda_bps_per_1k,
             "onchain_rpc_verified": rpc.get("onchain_rpc_verified"),
-            "data_source": snap.get("data_source", "live"),
+            "data_quality": data_quality,
+            "data_source": snap.get("data_source", "unavailable"),
+            "decimals": int(rpc.get("decimals") or 6),
             "attestation_sha256": attestation,
         }
 
@@ -476,72 +623,86 @@ class AlphaGateEngines:
         return swap
 
     def pick_safe_alternatives(self, exclude_mint: str, limit: int = 3) -> list[dict[str, Any]]:
-        """Return up to `limit` liquid, non-blocked trending movers for instant swap redirection."""
-        candidates = list(self.pick_spotlight_tokens(limit=10))
-        seen = {str(exclude_mint or "").strip()}
-        picks: list[dict[str, Any]] = []
+        """Return up to `limit` alternatives that are EITHER fully on-chain verified (score >= 75) OR curated blue-chips.
 
-        for sym_key in ("BONK", "WIF", "JUP"):
-            meta = KNOWN_TOKENS.get(sym_key)
-            if meta:
-                candidates.append(
-                    {
-                        "mint": meta["mint"],
-                        "symbol": meta["symbol"],
-                        "name": meta["name"],
-                        "price_usd": meta["ref_price"],
-                        "tvl_usd": meta["tvl"],
-                        "volume_24h_usd": round(meta["tvl"] * 0.45, 2),
-                        "is_new_pool": False,
-                    }
-                )
+        Never recommends an unaudited coin with a default score.
+        """
+        exclude = str(exclude_mint or "").strip()
+        seen = {exclude}
+        verified: list[dict[str, Any]] = []
 
-        for it in candidates:
+        for it in self.pick_spotlight_tokens(limit=12):
             m = str(it.get("mint") or "").strip()
-            if not m or m in seen:
+            if not m or m in seen or m in MINT_TO_META:
                 continue
             seen.add(m)
-            tvl = _safe_float(it.get("tvl_usd"))
-            vol = _safe_float(it.get("volume_24h_usd"))
-            if tvl < 15_000.0:
-                continue
             cached_rpc = self.store.cache_get(f"rpc_audit:{m}")
-            est_score = 88
-            if isinstance(cached_rpc, dict):
-                exts = set(cached_rpc.get("extensions") or [])
-                if "permanentDelegate" in exts or "nonTransferable" in exts:
-                    continue
-                pen = 0
-                if "transferFeeConfig" in exts:
-                    pen += 22
-                if cached_rpc.get("mint_authority"):
-                    pen += 18
-                if cached_rpc.get("freeze_authority"):
-                    pen += 18
-                if _safe_float(cached_rpc.get("top10_whales_pct"), 22.0) >= 55.0:
-                    pen += 18
-                if tvl > 0 and (vol / tvl) >= 30.0:
-                    pen += 20
-                est_score = max(0, 100 - pen)
-                if est_score < 65:
-                    continue
-            elif tvl > 0 and (vol / tvl) >= 30.0:
+            cached_pool = self.store.cache_get(f"pool:{m}")
+            if not (isinstance(cached_rpc, dict) and cached_rpc.get("mint_verified") and cached_rpc.get("whales_verified")):
                 continue
-
-            picks.append(
+            if not (isinstance(cached_pool, dict) and cached_pool.get("data_source") == "live"):
+                continue
+            exts = set(cached_rpc.get("extensions") or [])
+            if "permanentDelegate" in exts or "nonTransferable" in exts:
+                continue
+            tvl = _safe_float(cached_pool.get("tvl_usd"))
+            vol = _safe_float(cached_pool.get("volume_24h_usd"))
+            if tvl < 25_000.0:
+                continue
+            pen = 0
+            if "transferFeeConfig" in exts:
+                pen += 22
+            if cached_rpc.get("mint_authority"):
+                pen += 18
+            if cached_rpc.get("freeze_authority"):
+                pen += 18
+            t10 = cached_rpc.get("top10_whales_pct")
+            if t10 is not None and _safe_float(t10) >= 55.0:
+                pen += 18
+            if tvl > 0 and (vol / tvl) >= 30.0:
+                pen += 20
+            est = max(0, 100 - pen)
+            if est < 75:
+                continue
+            verified.append(
                 {
                     "mint": m,
                     "symbol": str(it.get("symbol") or m[:6]),
                     "name": str(it.get("name") or it.get("symbol") or m[:6]),
-                    "price_usd": _safe_float(it.get("price_usd")),
+                    "price_usd": _safe_float(cached_pool.get("price_usd")),
                     "tvl_usd": round(tvl, 2),
                     "volume_24h_usd": round(vol, 2),
                     "is_new_pool": bool(it.get("is_new_pool")),
-                    "est_safety_score": est_score,
+                    "verification": "onchain_verified",
+                    "est_safety_score": est,
                 }
             )
+            if len(verified) >= limit:
+                return verified
+
+        picks = list(verified)
+        for sym_key in ("JUP", "BONK", "WIF"):
             if len(picks) >= limit:
                 break
+            meta = KNOWN_TOKENS.get(sym_key)
+            if not meta or meta["mint"] in seen:
+                continue
+            seen.add(meta["mint"])
+            pool = self.store.cache_get(f"pool:{meta['mint']}")
+            live = isinstance(pool, dict) and pool.get("data_source") == "live"
+            picks.append(
+                {
+                    "mint": meta["mint"],
+                    "symbol": meta["symbol"],
+                    "name": meta["name"],
+                    "price_usd": _safe_float((pool or {}).get("price_usd")) if live else None,
+                    "tvl_usd": round(_safe_float((pool or {}).get("tvl_usd")), 2) if live else None,
+                    "volume_24h_usd": round(_safe_float((pool or {}).get("volume_24h_usd")), 2) if live else None,
+                    "is_new_pool": False,
+                    "verification": "blue_chip",
+                    "est_safety_score": None,
+                }
+            )
         return picks
 
     def quick_risk_preview(self, token_query: str, lang: str = "en") -> dict[str, Any]:
@@ -568,7 +729,7 @@ class AlphaGateEngines:
             else {"enabled": False, "reason": "Blocked by AlphaGate Pre-Trade Guard"}
         )
 
-        sol_px = max(20.0, self.get_sol_price_usd())
+        sol_px = max(5.0, self.get_sol_price_usd())
         preview = {
             "tier": "free_full_report",
             "lang": norm_lang,
@@ -593,8 +754,11 @@ class AlphaGateEngines:
             "risk_flag_keys": core["risk_flag_keys"],
             "localized_flags": localize_risk_flags(core["risk_flag_keys"], norm_lang),
             "onchain_rpc_verified": core["onchain_rpc_verified"],
+            "data_quality": core["data_quality"],
             "attestation_sha256": core["attestation_sha256"],
             "hidden_flags_count": 0,
+            "platform_fee_bps": self.settings.jupiter_fee_bps,
+            "fee_recipient": self.settings.effective_merchant_wallet,
             "unlock_x402_price_usdc": self.settings.x402_price_dossier_usdc,
             "unlock_x402_price_sol": round(self.settings.x402_price_dossier_usdc / sol_px, 6),
             "unlock_endpoint": f"/api/pro/dossier?token={core['mint']}&lang={norm_lang}",
@@ -606,8 +770,82 @@ class AlphaGateEngines:
         preview["localized_summary"] = localize_audit_summary(preview, norm_lang)
         return preview
 
+    def _jupiter_sell_quote_usdc(self, mint: str, amount_raw: int) -> dict[str, Any] | None:
+        """Live Jupiter quote for selling `amount_raw` of `mint` into USDC (no transaction built)."""
+        if amount_raw <= 0:
+            return None
+        if self._quote_fetcher is not None:
+            try:
+                return self._quote_fetcher(mint, self.settings.usdc_mint, int(amount_raw))
+            except Exception:
+                return None
+        qs = urllib.parse.urlencode(
+            {
+                "inputMint": mint,
+                "outputMint": self.settings.usdc_mint,
+                "amount": str(int(amount_raw)),
+                "slippageBps": "100",
+            }
+        )
+        try:
+            req = urllib.request.Request(
+                f"https://lite-api.jup.ag/swap/v1/quote?{qs}",
+                headers={"Accept": "application/json", "User-Agent": "AlphaGate/1.0"},
+            )
+            with urllib.request.urlopen(req, timeout=7, context=self._ctx) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            return data if int(data.get("outAmount") or 0) > 0 else None
+        except Exception:
+            return None
+
+    def build_exit_ladder(self, core: dict[str, Any], sizes: tuple[float, ...] = (500.0, 2000.0, 5000.0, 10000.0)) -> list[dict[str, Any]]:
+        """Sell-side exit ladder from LIVE Jupiter quotes; falls back to a clearly-labelled estimate."""
+        mint = str(core.get("mint") or "")
+        price = _safe_float(core.get("price_usd"))
+        decimals = int(core.get("decimals") or 6)
+        tvl = _safe_float(core.get("tvl_usd"))
+        market_ok = bool((core.get("data_quality") or {}).get("market_verified"))
+        ladder: list[dict[str, Any]] = []
+        for sz in sizes:
+            entry: dict[str, Any] = {
+                "trade_size_usd": sz,
+                "method": "unavailable",
+                "est_net_usd": None,
+                "est_slippage_pct": None,
+                "price_impact_pct": None,
+                "risk_level": "UNKNOWN",
+            }
+            if mint and mint != self.settings.usdc_mint and price > 0:
+                amt_raw = int(round((sz / price) * (10 ** decimals)))
+                q = self._jupiter_sell_quote_usdc(mint, amt_raw)
+                if q and int(q.get("outAmount") or 0) > 0:
+                    net = int(q["outAmount"]) / 1_000_000.0
+                    slip = max(0.0, (1.0 - net / sz) * 100.0)
+                    entry.update(
+                        {
+                            "method": "jupiter_live",
+                            "est_net_usd": round(net, 2),
+                            "est_slippage_pct": round(slip, 2),
+                            "price_impact_pct": round(_safe_float(q.get("priceImpactPct")) * 100.0, 3),
+                        }
+                    )
+                elif market_ok and tvl > 0:
+                    sbps = min(4500.0, (sz / max(1000.0, tvl)) * 18000.0 + 18.0)
+                    entry.update(
+                        {
+                            "method": "estimate",
+                            "est_net_usd": round(sz * max(0.0, 1.0 - sbps / 10000.0), 2),
+                            "est_slippage_pct": round(sbps / 100.0, 2),
+                        }
+                    )
+            sp = entry["est_slippage_pct"]
+            if sp is not None:
+                entry["risk_level"] = "LOW" if sp < 2.0 else ("MEDIUM" if sp < 6.0 else "HIGH")
+            ladder.append(entry)
+        return ladder
+
     def full_trap_dossier(self, token_query: str, trade_size_usd: float = 5000.0, lang: str = "en") -> dict[str, Any]:
-        """PAID (0.15 USDC / ~0.001 SOL / 1 Credit) full Top-10 whale wallets & 4-tier exit impact dossier."""
+        """PAID micro-unlock: Top-10 holder token accounts + live-Jupiter 4-tier sell ladder."""
         norm_lang = resolve_lang(query_lang=lang)
         core = self._compute_core_audit(token_query, trade_size_usd=trade_size_usd, lang=norm_lang)
         core["tier"] = "paid_full_dossier"
@@ -620,40 +858,21 @@ class AlphaGateEngines:
         whales = self.store.cache_get(whale_cache_key)
         if whales is None:
             whales = []
-            if hasattr(self.rpc, "get_top10_whale_accounts"):
+            if mint != SOL_MINT and hasattr(self.rpc, "get_top10_whale_accounts"):
                 try:
                     whales = list(self.rpc.get_top10_whale_accounts(mint) or [])
                 except Exception:
                     whales = []
-            self.store.cache_set(whale_cache_key, whales, self.settings.cache_ttl_sec)
+            self.store.cache_set(whale_cache_key, whales, self.settings.cache_ttl_sec if whales else 20.0)
 
         core["top10_whales"] = whales
-        core["top1_whale_pct"] = round(float(whales[0]["pct_of_supply"]), 2) if whales else round(float(core["top10_whales_pct"]) * 0.32, 2)
-        core["top3_whales_pct"] = (
-            round(sum(float(w.get("pct_of_supply") or 0.0) for w in whales[:3]), 2)
-            if whales
-            else round(float(core["top10_whales_pct"]) * 0.62, 2)
+        core["holder_accounts_note"] = (
+            "Addresses are SPL token accounts (may include LP pools, CEX or program vaults). "
+            "Open on Solscan to identify the owner."
         )
-
-        tvl = _safe_float(core.get("tvl_usd"))
-        ladder: list[dict[str, Any]] = []
-        for sz in (500.0, 2000.0, 5000.0, 10000.0):
-            if tvl > 0:
-                sbps = round(min(4500.0, (sz / max(1000.0, tvl)) * 18000.0 + 18.0), 1)
-            else:
-                sbps = 1200.0
-            spct = round(sbps / 100.0, 2)
-            net_usd = round(sz * max(0.0, 1.0 - sbps / 10000.0), 2)
-            risk_lvl = "LOW" if spct < 2.0 else ("MEDIUM" if spct < 6.0 else "HIGH")
-            ladder.append(
-                {
-                    "trade_size_usd": sz,
-                    "est_slippage_pct": spct,
-                    "est_net_usd": net_usd,
-                    "risk_level": risk_lvl,
-                }
-            )
-        core["exit_slippage_ladder"] = ladder
+        core["top1_whale_pct"] = round(float(whales[0]["pct_of_supply"]), 2) if whales else None
+        core["top3_whales_pct"] = round(sum(float(w.get("pct_of_supply") or 0.0) for w in whales[:3]), 2) if whales else None
+        core["exit_slippage_ladder"] = self.build_exit_ladder(core)
 
         if core["swap_guard"] != "BLOCK":
             core["monetized_swap"] = {

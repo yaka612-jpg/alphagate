@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import secrets
+import time
 import urllib.parse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
@@ -26,6 +28,7 @@ from .solana_pay import (
     build_unsigned_sol_checkout_tx,
     build_unsigned_usdc_checkout_tx,
     extract_api_key,
+    hash_claim_token,
     is_valid_solana_address,
     verify_solana_payment,
 )
@@ -791,7 +794,9 @@ def make_handler(app: AlphaGateApp):
                 }
                 amount_usdc = float(plan_prices.get(plan, app.settings.credit_pack_usdc))
                 sol_price_usd = app.engines.get_sol_price_usd()
-                memo = f"AlphaGate:{plan}"
+                quote_id = secrets.token_hex(6)
+                claim_token = secrets.token_urlsafe(18)
+                memo = f"AlphaGate:{plan}:{quote_id}"
                 if currency == "SOL":
                     tx_pack = build_unsigned_sol_checkout_tx(
                         rpc_client=app.rpc,
@@ -822,7 +827,23 @@ def make_handler(app: AlphaGateApp):
                         "recipient": app.settings.effective_merchant_wallet,
                         "usdc_mint": app.settings.usdc_mint,
                         "message": msg_text,
+                        "quote_id": quote_id,
+                        "claim_token": claim_token,
+                        "memo": memo,
                     }
+                )
+                app.store.cache_set(
+                    f"payquote:{quote_id}",
+                    {
+                        "plan": plan,
+                        "currency": tx_pack.get("currency") or currency,
+                        "amount_usdc": amount_usdc,
+                        "lamports": int(tx_pack.get("lamports") or 0),
+                        "claim_hash": hash_claim_token(claim_token),
+                        "payer": payer,
+                        "created_at": time.time(),
+                    },
+                    ttl_sec=86400.0,
                 )
                 app.notifier.notify_checkout_intent(
                     f"{plan} [{tx_pack['currency']}]",
@@ -858,6 +879,8 @@ def make_handler(app: AlphaGateApp):
                     expected_usdc_mint=app.settings.usdc_mint,
                     min_usdc=min_usdc,
                     sol_price_usd=app.engines.get_sol_price_usd(),
+                    quote_lookup=lambda qid: app.store.cache_get(f"payquote:{qid}"),
+                    claim_token=str(body.get("claim_token") or self.headers.get("X-Payment-Claim", "") or ""),
                 )
                 if not ver.get("verified"):
                     self._send_json(402, {"verified": False, "error": ver.get("reason", "Payment verification failed.")})

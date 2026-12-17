@@ -62,28 +62,40 @@ def format_tg_report_card(rep: dict[str, Any], lang: str, base_url: str) -> tupl
     name = str(rep.get("name") or sym)
     mint = str(rep.get("mint") or "")
     score = int(rep.get("safety_score") or 0)
-    mint_st = ui["status_active"] if rep.get("mint_authority") else ui["status_revoked"]
-    freeze_st = ui["status_active"] if rep.get("freeze_authority") else ui["status_revoked"]
-    slip_pct = float(rep.get("est_exit_slippage_bps") or 0.0) / 100.0
+    dq = rep.get("data_quality") or {}
+    unv = "⚠️ N/A (unverified)"
+    mint_ok_v = dq.get("mint_verified", True)
+    market_ok_v = dq.get("market_verified", True)
+    mint_st = (ui["status_active"] if rep.get("mint_authority") else ui["status_revoked"]) if mint_ok_v else unv
+    freeze_st = (ui["status_active"] if rep.get("freeze_authority") else ui["status_revoked"]) if mint_ok_v else unv
+    slip_raw = rep.get("est_exit_slippage_bps")
+    slip_s = f"{float(slip_raw) / 100.0:.2f}%" if slip_raw is not None else unv
+    t10 = rep.get("top10_whales_pct")
+    whales_s = f"{float(t10):.1f}%" if t10 is not None else ("N/A" if dq.get("whales_verified") else unv)
+    liq_s = (
+        f"{_fmt_usd(rep.get('tvl_usd', 0))} / {_fmt_usd(rep.get('volume_24h_usd', 0))}" if market_ok_v else unv
+    )
     flags = list(rep.get("localized_flags") or [])
 
     lines = [
         f"{emoji} ${sym} ({name}) — {score}/100 [{verdict}]",
         f"CA: {mint}",
         "",
-        f"• {ui['chk_program']}: {rep.get('token_program') or 'spl-token'}",
+        f"• {ui['chk_program']}: {rep.get('token_program') or 'unknown'}",
         f"• {ui['chk_mint_auth']} / {ui['chk_freeze_auth']}: {mint_st} / {freeze_st}",
-        f"• {ui['chk_whales']}: {float(rep.get('top10_whales_pct') or 0.0):.1f}%",
-        f"• {ui['lbl_liquidity']} / {ui['lbl_vol24']}: {_fmt_usd(rep.get('tvl_usd', 0))} / {_fmt_usd(rep.get('volume_24h_usd', 0))}",
-        f"• {ui['chk_slippage']}: {slip_pct:.2f}%",
+        f"• {ui['chk_whales']}: {whales_s}",
+        f"• {ui['lbl_liquidity']} / {ui['lbl_vol24']}: {liq_s}",
+        f"• {ui['chk_slippage']}: {slip_s}",
     ]
     if flags:
         lines.append("")
-        for fl in flags[:3]:
+        for fl in flags[:4]:
             lines.append(f"⚠️ {fl}")
     else:
         lines.append("")
         lines.append(ui["no_traps_msg"])
+    lines.append("")
+    lines.append("NFA / DYOR · 0.5% platform fee on AlphaGate swaps")
 
     base = base_url.rstrip("/")
     term_url = f"{base}/{norm}?token={urllib.parse.quote(mint or sym)}"

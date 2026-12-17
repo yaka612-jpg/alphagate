@@ -112,6 +112,9 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
             "wash_volume_anomaly": "Wash-trading volume anomaly detected (abnormal Vol/TVL or txn skew).",
             "whale_concentration_high": "Top-10 holders control a high share of circulating supply.",
             "high_exit_slippage": "Thin exit liquidity — high round-trip slippage on Jupiter.",
+            "onchain_unverified": "On-chain mint/freeze authority could not be verified right now (RPC unavailable) — treat as UNKNOWN, not safe.",
+            "whales_unverified": "Top-10 holder concentration could not be verified right now.",
+            "market_data_unverified": "Live pool liquidity data unavailable — TVL, volume and exit slippage are NOT verified.",
         },
         "strategies": {
             "SMART_WALLET": "Polymarket Sharp Whale Consensus",
@@ -156,6 +159,9 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
             "wash_volume_anomaly": "偵測到異常刷量成交（Vol/TVL 過高或買賣筆數嚴重失衡）。",
             "whale_concentration_high": "前 10 大巨鯨持倉過度集中，存在集中砸盤風險。",
             "high_exit_slippage": "出場流動性偏薄，Jupiter 雙向實測滑點過高。",
+            "onchain_unverified": "暫時無法驗證鏈上增發／凍結權限（RPC 無回應），請視為「未知」，並不代表安全。",
+            "whales_unverified": "暫時無法驗證前十大持倉集中度。",
+            "market_data_unverified": "暫時無法取得即時流動池數據，TVL、成交量及賣出滑點均未經驗證。",
         },
         "strategies": {
             "SMART_WALLET": "Polymarket 聰明錢巨鯨共識",
@@ -200,6 +206,9 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
             "wash_volume_anomaly": "检测到异常刷量交易（Vol/TVL 异常或买卖失衡）。",
             "whale_concentration_high": "前 10 大巨鲸持仓高度集中。",
             "high_exit_slippage": "退出流动性不足，Jupiter 往返滑点偏高。",
+            "onchain_unverified": "暂时无法验证链上增发／冻结权限（RPC 无响应），请视为“未知”，并不代表安全。",
+            "whales_unverified": "暂时无法验证前十大持仓集中度。",
+            "market_data_unverified": "暂时无法获取实时流动池数据，TVL、成交量及卖出滑点均未经验证。",
         },
         "strategies": {
             "SMART_WALLET": "Polymarket 聪明钱巨鲸共识",
@@ -244,6 +253,9 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
             "wash_volume_anomaly": "Phát hiện khối lượng giao dịch ảo bất thường (Wash Volume).",
             "whale_concentration_high": "Top 10 ví cá voi nắm giữ tỷ lệ nguồn cung quá cao.",
             "high_exit_slippage": "Thanh khoản thoát mỏng — trượt giá cao trên Jupiter.",
+            "onchain_unverified": "Chưa thể xác minh quyền mint/freeze on-chain (RPC không phản hồi) — coi là CHƯA RÕ, không phải an toàn.",
+            "whales_unverified": "Chưa thể xác minh mức độ tập trung của Top-10 holder.",
+            "market_data_unverified": "Không có dữ liệu thanh khoản pool trực tiếp — TVL, khối lượng và trượt giá chưa được xác minh.",
         },
         "strategies": {
             "SMART_WALLET": "Đồng Thuận Cá Voi Polymarket",
@@ -288,6 +300,9 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
             "wash_volume_anomaly": "자전거래(워시 트레이딩) 거래량 이상 징후 감지.",
             "whale_concentration_high": "상위 10개 고래 지갑의 물량 집중도가 높음.",
             "high_exit_slippage": "유동성 부족으로 Jupiter 왕복 슬리피지가 매우 높음.",
+            "onchain_unverified": "온체인 민트/동결 권한을 지금 확인할 수 없습니다(RPC 무응답) — 안전이 아닌 '알 수 없음'으로 간주하세요.",
+            "whales_unverified": "상위 10개 보유자 집중도를 지금 확인할 수 없습니다.",
+            "market_data_unverified": "실시간 풀 유동성 데이터를 가져올 수 없어 TVL·거래량·매도 슬리피지가 검증되지 않았습니다.",
         },
         "strategies": {
             "SMART_WALLET": "Polymarket 스마트머니 고래 컨센서스",
@@ -332,6 +347,9 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
             "wash_volume_anomaly": "Anomalía de volumen artificial (wash trading) detectada.",
             "whale_concentration_high": "Alta concentración en las 10 mayores ballenas.",
             "high_exit_slippage": "Liquidez de salida baja — alto deslizamiento en Jupiter.",
+            "onchain_unverified": "No se pudo verificar la autoridad de mint/freeze on-chain (RPC no disponible): trátelo como DESCONOCIDO, no como seguro.",
+            "whales_unverified": "No se pudo verificar la concentración del Top-10 de holders.",
+            "market_data_unverified": "Sin datos en vivo del pool: TVL, volumen y slippage de salida NO verificados.",
         },
         "strategies": {
             "SMART_WALLET": "Consenso de Ballenas Polymarket",
@@ -376,6 +394,9 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
             "wash_volume_anomaly": "Volume artificial (wash trading) detectado.",
             "whale_concentration_high": "Top 10 baleias concentram grande parte da oferta.",
             "high_exit_slippage": "Liquidez de saída baixa — alto slippage na Jupiter.",
+            "onchain_unverified": "Não foi possível verificar a autoridade de mint/freeze on-chain (RPC indisponível) — trate como DESCONHECIDO, não como seguro.",
+            "whales_unverified": "Não foi possível verificar a concentração dos Top-10 holders.",
+            "market_data_unverified": "Dados ao vivo do pool indisponíveis — TVL, volume e slippage de saída NÃO verificados.",
         },
         "strategies": {
             "SMART_WALLET": "Consenso de Baleias Polymarket",
@@ -420,6 +441,9 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
             "wash_volume_anomaly": "Обнаружена накрутка объема (wash trading).",
             "whale_concentration_high": "Высокая концентрация у Топ-10 китов.",
             "high_exit_slippage": "Низкая ликвидность выхода — высокое проскальзывание в Jupiter.",
+            "onchain_unverified": "Не удалось проверить права mint/freeze в блокчейне (RPC недоступен) — считайте статус НЕИЗВЕСТНЫМ, а не безопасным.",
+            "whales_unverified": "Не удалось проверить концентрацию Топ-10 держателей.",
+            "market_data_unverified": "Нет живых данных пула — TVL, объём и проскальзывание при выходе НЕ проверены.",
         },
         "strategies": {
             "SMART_WALLET": "Консенсус Китов Polymarket",

@@ -91,6 +91,15 @@ MCP_TOOLS: list[dict[str, Any]] = [
 ]
 
 
+def extract_payment_claim(headers: dict[str, str], args: dict[str, Any] | None = None) -> str:
+    """Secret checkout claim token (never on-chain) that binds a quote-memo payment to its buyer."""
+    lower_h = {k.lower(): (v or "").strip() for k, v in headers.items()}
+    tok = lower_h.get("x-payment-claim") or ""
+    if not tok and isinstance(args, dict):
+        tok = str(args.get("payment_claim") or args.get("claim_token") or "").strip()
+    return tok
+
+
 def authorize_paid_access(
     settings: Settings,
     store: AlphaGateStore,
@@ -139,6 +148,8 @@ def authorize_paid_access(
             expected_usdc_mint=settings.usdc_mint,
             min_usdc=price_usdc,
             sol_price_usd=sol_price_usd,
+            quote_lookup=lambda qid: store.cache_get(f"payquote:{qid}"),
+            claim_token=extract_payment_claim(headers, args),
         )
         if not ver.get("verified"):
             return False, build_x402_challenge(

@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import base64
+import hashlib
+import hmac
 import json
 import os
+import re
 import ssl
 import struct
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any
+from typing import Any, Callable
 
 from .config import SOL_MINT, Settings
 
@@ -223,17 +226,31 @@ class SolanaRPCClient:
         payload = json.dumps(
             {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or []}
         ).encode("utf-8")
-        req = urllib.request.Request(
-            self.rpc_url,
-            data=payload,
-            headers={"Content-Type": "application/json", "User-Agent": "AlphaGate/1.0"},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout_sec, context=self.ctx) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-            raise SolanaRPCError(f"Solana RPC error ({method}): {exc}") from exc
+        data: dict[str, Any] = {}
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            req = urllib.request.Request(
+                self.rpc_url,
+                data=payload,
+                headers={"Content-Type": "application/json", "User-Agent": "AlphaGate/1.0"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout_sec, context=self.ctx) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                last_exc = None
+                break
+            except urllib.error.HTTPError as exc:
+                last_exc = exc
+                if exc.code in (429, 502, 503) and attempt < 2:
+                    time.sleep(0.6 * (attempt + 1))
+                    continue
+                break
+            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+                last_exc = exc
+                break
+        if last_exc is not None:
+            raise SolanaRPCError(f"Solana RPC error ({method}): {last_exc}") from last_exc
 
         if data.get("error") is not None:
             raise SolanaRPCError(f"Solana RPC returned error ({method}): {data['error']}")
@@ -309,7 +326,7 @@ class SolanaRPCClient:
 
     def get_top10_whale_pct(self, mint_address: str, supply_raw: str | int | None = None) -> float | None:
         if mint_address == SOL_MINT:
-            return 14.5
+            return None
         res = self.call("getTokenLargestAccounts", [mint_address])
         items = (res or {}).get("value") or []
         if not items:
@@ -325,15 +342,7 @@ class SolanaRPCClient:
 
     def get_top10_whale_accounts(self, mint_address: str, supply_raw: str | int | None = None) -> list[dict[str, Any]]:
         if mint_address == SOL_MINT:
-            return [
-                {
-                    "rank": 1,
-                    "address": "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM",
-                    "ui_amount": 11_500_000.0,
-                    "pct_of_supply": 2.4,
-                    "solscan_url": "https://solscan.io/account/9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM",
-                }
-            ]
+            return []
         res = self.call("getTokenLargestAccounts", [mint_address])
         items = (res or {}).get("value") or []
         if not items:
@@ -376,7 +385,7 @@ def build_x402_challenge(
     sol_price_usd: float = 195.0,
 ) -> dict[str, Any]:
     raw_amount = int(round(float(price_usdc) * 1_000_000))
-    safe_sol_price = max(20.0, min(5000.0, float(sol_price_usd or 195.0)))
+    safe_sol_price = max(5.0, min(5000.0, float(sol_price_usd or 195.0)))
     amount_sol = round(float(price_usdc) / safe_sol_price, 6)
     lamports = max(10_000, int(round((float(price_usdc) / safe_sol_price) * 1_000_000_000)))
     err_msg = error_message or (
@@ -502,6 +511,30 @@ def extract_api_key(
     return None
 
 
+_QUOTE_MEMO_RE = re.compile(r"AlphaGate:[A-Za-z0-9_]+:([0-9a-f]{12})")
+
+
+def hash_claim_token(token: str) -> str:
+    return hashlib.sha256(("ag_claim:" + (token or "").strip()).encode("utf-8")).hexdigest()
+
+
+def _extract_tx_memos(tx: dict[str, Any]) -> list[str]:
+    memos: list[str] = []
+    message = (tx.get("transaction") or {}).get("message") or {}
+    for ix in message.get("instructions") or []:
+        if not isinstance(ix, dict):
+            continue
+        if ix.get("program") == "spl-memo" or ix.get("programId") == MEMO_PROGRAM_ID:
+            parsed = ix.get("parsed")
+            if isinstance(parsed, str):
+                memos.append(parsed)
+    for line in (tx.get("meta") or {}).get("logMessages") or []:
+        mm = re.search(r'Memo \(len \d+\): "(.*)"', str(line))
+        if mm:
+            memos.append(mm.group(1))
+    return memos
+
+
 def verify_solana_payment(
     rpc_client: SolanaRPCClient,
     signature: str,
@@ -510,8 +543,15 @@ def verify_solana_payment(
     min_usdc: float,
     sol_price_usd: float = 195.0,
     max_age_sec: int = 86400,
+    quote_lookup: Callable[[str], dict[str, Any] | None] | None = None,
+    claim_token: str = "",
 ) -> dict[str, Any]:
-    """Verify a confirmed Solana USDC OR native SOL transfer to expected_recipient >= min_usdc."""
+    """Verify a confirmed Solana USDC OR native SOL transfer to expected_recipient.
+
+    If the tx memo carries an AlphaGate checkout quote id, the payment is checked against the
+    EXACT quoted amount (immune to later SOL price moves) and is bound to the buyer's secret
+    claim token, so a third party who sees the signature on-chain cannot redeem it.
+    """
     sig = signature.strip()
     if not sig or len(sig) < 32:
         return {"verified": False, "reason": "Malformed Solana transaction signature."}
@@ -541,36 +581,18 @@ def verify_solana_payment(
     first_key = account_keys[0] if account_keys else ""
     payer = first_key.get("pubkey", "") if isinstance(first_key, dict) else str(first_key)
 
-    # 1. Check SPL USDC balance increase for expected_recipient
+    # Measure USDC (SPL) and native SOL received by expected_recipient
     pre_map: dict[int, int] = {}
     for item in meta.get("preTokenBalances") or []:
         if item.get("mint") == expected_usdc_mint and item.get("owner") == expected_recipient:
             amt = int((item.get("uiTokenAmount") or {}).get("amount") or 0)
             pre_map[int(item["accountIndex"])] = amt
-
     delta_raw = 0
     for item in meta.get("postTokenBalances") or []:
         if item.get("mint") == expected_usdc_mint and item.get("owner") == expected_recipient:
             post_amt = int((item.get("uiTokenAmount") or {}).get("amount") or 0)
             delta_raw += max(0, post_amt - pre_map.get(int(item["accountIndex"]), 0))
 
-    min_raw = int(round(float(min_usdc) * 1_000_000))
-    if delta_raw >= min_raw:
-        return {
-            "verified": True,
-            "currency": "USDC",
-            "signature": sig,
-            "amount_usdc": round(delta_raw / 1e6, 6),
-            "amount_sol": 0.0,
-            "payer": payer,
-            "slot": tx.get("slot"),
-            "block_time": block_time,
-        }
-
-    # 2. Check native SOL lamport balance increase for expected_recipient (5% quote slippage tolerance)
-    safe_sol_price = max(20.0, min(5000.0, float(sol_price_usd or 195.0)))
-    required_sol = float(min_usdc) / safe_sol_price
-    min_lamports = max(10_000, int(round(required_sol * 0.95 * 1_000_000_000)))
     pre_bals = meta.get("preBalances") or []
     post_bals = meta.get("postBalances") or []
     delta_lamports = 0
@@ -579,17 +601,70 @@ def verify_solana_payment(
         if pk == expected_recipient and idx < len(pre_bals) and idx < len(post_bals):
             delta_lamports += max(0, int(post_bals[idx]) - int(pre_bals[idx]))
 
+    base_ok = {"signature": sig, "payer": payer, "slot": tx.get("slot"), "block_time": block_time}
+
+    # A. Quote-bound checkout payments (website micro-unlock / key purchase)
+    quote_id = ""
+    for memo in _extract_tx_memos(tx):
+        mm = _QUOTE_MEMO_RE.search(memo)
+        if mm:
+            quote_id = mm.group(1)
+            break
+    if quote_id:
+        quote = quote_lookup(quote_id) if quote_lookup is not None else None
+        if not isinstance(quote, dict):
+            return {"verified": False, "reason": "Checkout quote expired or unknown for this payment."}
+        if not claim_token or not hmac.compare_digest(str(quote.get("claim_hash") or ""), hash_claim_token(claim_token)):
+            return {"verified": False, "reason": "This payment is bound to a different checkout session."}
+        quoted_usdc = float(quote.get("amount_usdc") or 0.0)
+        if quoted_usdc + 1e-9 < float(min_usdc):
+            return {"verified": False, "reason": "This payment was quoted for a cheaper plan."}
+        if str(quote.get("currency") or "").upper() == "SOL":
+            need = int(quote.get("lamports") or 0)
+            if need > 0 and delta_lamports >= need:
+                return {
+                    "verified": True,
+                    "currency": "SOL",
+                    "amount_sol": round(delta_lamports / 1e9, 6),
+                    "amount_usdc": round(quoted_usdc, 6),
+                    "quote_id": quote_id,
+                    **base_ok,
+                }
+            return {"verified": False, "reason": f"Received {delta_lamports / 1e9:.6f} SOL; quoted {need / 1e9:.6f} SOL."}
+        need_raw = int(round(quoted_usdc * 1_000_000))
+        if delta_raw >= need_raw > 0:
+            return {
+                "verified": True,
+                "currency": "USDC",
+                "amount_usdc": round(delta_raw / 1e6, 6),
+                "amount_sol": 0.0,
+                "quote_id": quote_id,
+                **base_ok,
+            }
+        return {"verified": False, "reason": f"Received {delta_raw / 1e6:.4f} USDC; quoted {quoted_usdc:.2f} USDC."}
+
+    # B. Legacy / x402 agent payments (no AlphaGate quote memo)
+    min_raw = int(round(float(min_usdc) * 1_000_000))
+    if delta_raw >= min_raw:
+        return {
+            "verified": True,
+            "currency": "USDC",
+            "amount_usdc": round(delta_raw / 1e6, 6),
+            "amount_sol": 0.0,
+            **base_ok,
+        }
+
+    safe_sol_price = max(5.0, min(5000.0, float(sol_price_usd or 195.0)))
+    required_sol = float(min_usdc) / safe_sol_price
+    min_lamports = max(10_000, int(round(required_sol * 0.95 * 1_000_000_000)))
     if delta_lamports >= min_lamports:
         received_sol = delta_lamports / 1e9
         return {
             "verified": True,
             "currency": "SOL",
-            "signature": sig,
             "amount_sol": round(received_sol, 6),
             "amount_usdc": round(received_sol * safe_sol_price, 4),
-            "payer": payer,
-            "slot": tx.get("slot"),
-            "block_time": block_time,
+            **base_ok,
         }
 
     return {
@@ -629,7 +704,7 @@ def build_unsigned_sol_checkout_tx(
     memo: str,
 ) -> dict[str, Any]:
     """Build unsigned native SOL SystemProgram.transfer tx for Phantom/Blink or Solana Pay URI."""
-    safe_sol_price = max(20.0, min(5000.0, float(sol_price_usd or 195.0)))
+    safe_sol_price = max(5.0, min(5000.0, float(sol_price_usd or 195.0)))
     amount_sol = round(float(amount_usdc) / safe_sol_price, 6)
     lamports = max(10_000, int(round((float(amount_usdc) / safe_sol_price) * 1_000_000_000)))
     solana_pay_uri = (

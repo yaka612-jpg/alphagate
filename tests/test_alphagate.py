@@ -33,6 +33,8 @@ class MockRPCClient:
         self.merchant = merchant
         self.usdc_mint = usdc_mint
         self.txs: dict[str, dict[str, Any]] = {}
+        self.fail_mint = False
+        self.fail_whales = False
 
     def register_usdc_tx(self, sig: str, amount_usdc: float, age_sec: int = 30) -> None:
         raw = int(round(amount_usdc * 1_000_000))
@@ -51,8 +53,8 @@ class MockRPCClient:
             "transaction": {"message": {"accountKeys": [{"pubkey": TEST_PAYER}]}},
         }
 
-    def register_sol_tx(self, sig: str, amount_sol: float, age_sec: int = 30) -> None:
-        lamports = int(round(amount_sol * 1_000_000_000))
+    def register_sol_tx(self, sig: str, amount_sol: float, age_sec: int = 30, memo: str = "", lamports_exact: int | None = None) -> None:
+        lamports = int(lamports_exact) if lamports_exact is not None else int(round(amount_sol * 1_000_000_000))
         self.txs[sig] = {
             "slot": 310_000_001,
             "blockTime": int(time.time()) - age_sec,
@@ -62,6 +64,7 @@ class MockRPCClient:
                 "postBalances": [10_000_000_000 - lamports - 5000, 1_000_000_000 + lamports, 1],
                 "preTokenBalances": [],
                 "postTokenBalances": [],
+                "logMessages": ([f'Program log: Memo (len {len(memo)}): "{memo}"'] if memo else []),
             },
             "transaction": {
                 "message": {
@@ -95,6 +98,8 @@ class MockRPCClient:
         return None
 
     def inspect_mint_onchain(self, mint: str) -> dict[str, Any]:
+        if self.fail_mint:
+            raise RuntimeError("Solana RPC error (getAccountInfo): HTTP Error 429: Too Many Requests")
         if mint == TRAP_MINT:
             return {
                 "mint": mint,
@@ -118,6 +123,8 @@ class MockRPCClient:
         }
 
     def get_top10_whale_pct(self, mint: str, supply_raw: Any = None) -> float:
+        if self.fail_whales:
+            raise RuntimeError("Solana RPC error (getTokenLargestAccounts): HTTP Error 429: Too Many Requests")
         return 72.5 if mint == TRAP_MINT else 18.2
 
     def get_top10_whale_accounts(self, mint: str, supply_raw: Any = None) -> list[dict[str, Any]]:
@@ -163,6 +170,15 @@ def _mock_market_fetcher(mint: str) -> dict[str, Any]:
         "pool_address": "PoolSafe111",
         "data_source": "live",
     }
+
+
+def _mock_quote_fetcher(in_mint: str, out_mint: str, amount_raw: int) -> dict[str, Any] | None:
+    # Deterministic "live Jupiter" sell quote: 3% total cost on every size
+    if in_mint == TRAP_MINT:
+        usd_value = (amount_raw / 1_000_000) * 0.012
+    else:
+        usd_value = (amount_raw / 1_000_000) * 0.000032
+    return {"outAmount": str(int(usd_value * 0.97 * 1_000_000)), "priceImpactPct": "0.02"}
 
 
 def _mock_swap_builder(in_mint: str, out_mint: str, amount_usd: float, user_pk: str | None, lang: str) -> dict[str, Any]:
@@ -257,6 +273,7 @@ class AlphaGateTestSuite(unittest.TestCase):
             rpc_client=self.rpc,
             market_fetcher=_mock_market_fetcher,
             swap_builder=_mock_swap_builder,
+            quote_fetcher=_mock_quote_fetcher,
         )
         self.polyquant = PolyQuantBridge(self.settings, now_fn=lambda: self.now_ts)
         self.app = AlphaGateApp(
@@ -994,6 +1011,95 @@ class AlphaGateTestSuite(unittest.TestCase):
             self.assertEqual(st2["source"], "pkce")
             self.assertEqual(st2["access_token"], "pkce_at_2")
             self.assertEqual(st2["refresh_token"], "pkce_rt_2")
+
+
+    def test_18_rpc_failures_never_report_fake_safe_and_block_autopost(self) -> None:
+        from alphagate.social_autopost import SocialAutoPoster
+
+        # 1. Mint RPC down: no fake "Revoked", score capped, WARN (not ALLOW), flags explain why
+        self.rpc.fail_mint = True
+        st, _, raw = self._req("/api/free/quick-audit?token=BONK&lang=zh-TW")
+        self.assertEqual(st, 200)
+        rep = json.loads(raw)
+        self.assertFalse(rep["data_quality"]["mint_verified"])
+        self.assertFalse(rep["data_quality"]["fully_verified"])
+        self.assertIn("onchain_unverified", rep["risk_flag_keys"])
+        self.assertNotEqual(rep["swap_guard"], "ALLOW")
+        self.assertLessEqual(rep["safety_score"], 40)
+        self.assertIsNone(rep["top10_whales_pct"])
+
+        # 2. Only holder RPC down (classic public-RPC 429): mint data kept, whales flagged unverified
+        self.rpc.fail_mint = False
+        self.rpc.fail_whales = True
+        self.store.cache_set(f"rpc_audit:{KNOWN_TOKENS['WIF']['mint']}", {}, ttl_sec=5)
+        st2, _, raw2 = self._req("/api/free/quick-audit?token=WIF&lang=en")
+        rep2 = json.loads(raw2)
+        self.assertTrue(rep2["data_quality"]["mint_verified"])
+        self.assertFalse(rep2["data_quality"]["whales_verified"])
+        self.assertIn("whales_unverified", rep2["risk_flag_keys"])
+        self.assertLessEqual(rep2["safety_score"], 70)
+
+        # 3. Auto-poster refuses to publish unverified coins
+        x_posts: list[str] = []
+        self.store.upsert_discovered_tokens(
+            [{"mint": KNOWN_TOKENS["WIF"]["mint"], "symbol": "WIFZ", "name": "x", "price_usd": 1.0, "tvl_usd": 90000.0, "volume_24h_usd": 50000.0}]
+        )
+        poster = SocialAutoPoster(self.settings, self.store, self.engines, x_poster_fn=lambda t: (x_posts.append(t) or True))
+        res = poster.post_next_spotlight()
+        self.assertFalse(res["posted"])
+        self.assertEqual(len(x_posts), 0)
+
+    def test_19_unknown_token_market_data_is_never_fabricated(self) -> None:
+        unknown = b58encode(b"\x42" * 32)
+        engines = AlphaGateEngines(
+            self.settings, self.store, rpc_client=self.rpc,
+            market_fetcher=None, swap_builder=_mock_swap_builder, quote_fetcher=_mock_quote_fetcher,
+        )
+        engines._fetch_dexscreener_snapshot = lambda mint, meta: None  # type: ignore[assignment]
+        import urllib.request as _ur
+        from unittest.mock import patch
+
+        with patch.object(_ur, "urlopen", side_effect=OSError("offline")):
+            rep = engines.quick_risk_preview(unknown, lang="en")
+        self.assertEqual(rep["data_source"], "unavailable")
+        self.assertEqual(rep["tvl_usd"], 0.0)
+        self.assertIsNone(rep["est_exit_slippage_bps"])
+        self.assertIn("market_data_unverified", rep["risk_flag_keys"])
+        self.assertNotEqual(rep["swap_guard"], "ALLOW")
+
+    def test_20_quote_bound_micropay_claim_token_and_live_ladder(self) -> None:
+        st, _, raw = self._req(
+            "/api/pay/build-tx",
+            method="POST",
+            body={"plan": "x402_dossier", "currency": "SOL", "payer": TEST_PAYER},
+        )
+        self.assertEqual(st, 200)
+        pack = json.loads(raw)
+        qid, claim, lamports = pack["quote_id"], pack["claim_token"], int(pack["lamports"])
+        self.assertIn(qid, pack["memo"])
+
+        sig = "5QuoteBoundSolPay888888888888888888888888888888888888888888888888"
+        self.rpc.register_sol_tx(sig, 0.0, memo=pack["memo"], lamports_exact=lamports)
+
+        # Third party who only knows the on-chain signature cannot redeem it
+        st_bad, _, raw_bad = self._req(f"/api/pro/dossier?token={TRAP_MINT}", headers={"X-Payment-Signature": sig})
+        self.assertEqual(st_bad, 402)
+        self.assertIn("different checkout session", json.loads(raw_bad)["error"])
+
+        # SOL price moves after the quote: buyer who paid the exact quoted lamports still unlocks
+        self.store.cache_set("sol_px_live", 40.0, ttl_sec=60)
+        st_ok, _, raw_ok = self._req(
+            f"/api/pro/dossier?token={TRAP_MINT}",
+            headers={"X-Payment-Signature": sig, "X-Payment-Claim": claim},
+        )
+        self.assertEqual(st_ok, 200)
+        dos = json.loads(raw_ok)
+        self.assertEqual(dos["billing"]["auth_mode"], "x402_sol")
+        ladder = dos["exit_slippage_ladder"]
+        self.assertEqual(len(ladder), 4)
+        self.assertTrue(all(l["method"] == "jupiter_live" for l in ladder))
+        self.assertAlmostEqual(ladder[0]["est_slippage_pct"], 3.0, delta=0.2)
+        self.assertIsNotNone(dos["top1_whale_pct"])
 
 
 if __name__ == "__main__":

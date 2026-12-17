@@ -106,6 +106,8 @@ class Settings:
     x_oauth2_access_token: str = ""
     x_oauth2_refresh_token: str = ""
     social_autopost_interval_sec: int = 7200
+    social_autopost_enabled: bool = True
+    helius_api_key: str = ""
 
     @property
     def live_wallet_configured(self) -> bool:
@@ -145,6 +147,13 @@ def load_settings(env_file: Path | None = None) -> Settings:
     default_rpc = (
         "https://api.devnet.solana.com" if cluster == "devnet" else "https://api.mainnet-beta.solana.com"
     )
+    helius_key = _env_str(dotenv, "HELIUS_API_KEY", "")
+    if helius_key:
+        default_rpc = (
+            f"https://devnet.helius-rpc.com/?api-key={helius_key}"
+            if cluster == "devnet"
+            else f"https://mainnet.helius-rpc.com/?api-key={helius_key}"
+        )
     port = _env_int(dotenv, "PORT", 8795)
     base_url = _env_str(dotenv, "PUBLIC_BASE_URL", f"http://127.0.0.1:{port}").rstrip("/")
 
@@ -190,4 +199,6 @@ def load_settings(env_file: Path | None = None) -> Settings:
         x_oauth2_access_token=_env_str(dotenv, "X_OAUTH2_ACCESS_TOKEN", ""),
         x_oauth2_refresh_token=_env_str(dotenv, "X_OAUTH2_REFRESH_TOKEN", ""),
         social_autopost_interval_sec=max(1800, _env_int(dotenv, "SOCIAL_AUTOPOST_INTERVAL_SEC", 7200)),
+        social_autopost_enabled=_env_str(dotenv, "ENABLE_SOCIAL_AUTOPOST", "true").lower() not in ("0", "false", "no", "off"),
+        helius_api_key=_env_str(dotenv, "HELIUS_API_KEY", ""),
     )

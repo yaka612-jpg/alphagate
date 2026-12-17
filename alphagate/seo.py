@@ -42,6 +42,22 @@ def render_seo_token_report_html(
     )
 
     guard_color = "#10b981" if guard == "ALLOW" else ("#f59e0b" if guard == "WARN" else "#ef4444")
+    dq = preview.get("data_quality") or {}
+    unv = "⚠️ Unverified"
+    market_ok = dq.get("market_verified", True)
+    price_s = f"${price:.6g}" if market_ok else unv
+    tvl_s = f"${tvl:,.0f}" if market_ok else unv
+    t10 = preview.get("top10_whales_pct")
+    whales_s = f"{float(t10):.1f}%" if t10 is not None else ("N/A" if dq.get("whales_verified") else unv)
+    if dq.get("mint_verified", True):
+        auth_s = (
+            f'{"⚠️ Active" if preview.get("mint_authority") else "✅ Revoked"} / '
+            f'{"⚠️ Active" if preview.get("freeze_authority") else "✅ Revoked"}'
+        )
+    else:
+        auth_s = unv
+    slip_raw = preview.get("est_exit_slippage_bps")
+    slip_s = f"{float(slip_raw) / 100.0:.2f}%" if slip_raw is not None else unv
     swap_info = preview.get("monetized_swap") or {}
     term_url = f"{base}/{norm}?token={urllib.parse.quote(mint or symbol)}"
     phantom_deep_url = (
@@ -51,7 +67,7 @@ def render_seo_token_report_html(
     if swap_info.get("enabled"):
         swap_cta_html = (
             f'<a class="btn secondary" href="{html.escape(phantom_deep_url)}" '
-            f'rel="noopener">👻 Phantom App ({swap_info.get("platform_fee_bps", 50)} bps Guard)</a>'
+            f'rel="noopener">👻 Phantom App (0.5% platform fee)</a>'
         )
     else:
         swap_cta_html = f'<div class="block-banner">{html.escape(ui["block_no_swap"])}</div>'
@@ -115,16 +131,17 @@ def render_seo_token_report_html(
       <p>{summary}</p>
       <div class="grid">
         <div class="stat"><small>Safety Score</small><strong>{score} / 100</strong></div>
-        <div class="stat"><small>Price (USD)</small><strong>${price:.6g}</strong></div>
-        <div class="stat"><small>Top Pool TVL</small><strong>${tvl:,.0f}</strong></div>
-        <div class="stat"><small>Top-10 Whales</small><strong>{float(preview.get("top10_whales_pct") or 0.0):.1f}%</strong></div>
-        <div class="stat"><small>Mint / Freeze Auth</small><strong>{"⚠️ Active" if preview.get("mint_authority") else "✅ Revoked"} / {"⚠️ Active" if preview.get("freeze_authority") else "✅ Revoked"}</strong></div>
-        <div class="stat"><small>Est. Exit Slippage</small><strong>{float(preview.get("est_exit_slippage_bps") or 0.0) / 100.0:.2f}%</strong></div>
+        <div class="stat"><small>Price (USD)</small><strong>{price_s}</strong></div>
+        <div class="stat"><small>Top Pool TVL</small><strong>{tvl_s}</strong></div>
+        <div class="stat"><small>Top-10 Whales</small><strong>{whales_s}</strong></div>
+        <div class="stat"><small>Mint / Freeze Auth</small><strong>{auth_s}</strong></div>
+        <div class="stat"><small>Est. Exit Slippage ($5K)</small><strong>{slip_s}</strong></div>
       </div>
       <div class="actions">
         <a class="btn primary" href="/{norm}?token={html.escape(mint or symbol)}">⚡ {html.escape(ui["cta_swap_safe"])} (Buy / Sell)</a>
         {swap_cta_html}
       </div>
+      <p style="margin:18px 0 0;color:#94a3b8;font-size:.82rem">NFA / DYOR — Safety scores are automated on-chain heuristics, not investment advice. Swaps executed via AlphaGate include a 0.5% platform fee shown in your wallet before signing.</p>
     </div>
   </div>
 </body>

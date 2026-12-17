@@ -164,10 +164,24 @@
     const isBlocked = guard === "BLOCK";
     const isNonTransferable = (data.risk_flag_keys || []).includes("non_transferable");
 
-    const mintStatus = data.mint_authority ? (uiStrings?.status_active || "⚠️ Active") : (uiStrings?.status_revoked || "✅ Revoked");
-    const freezeStatus = data.freeze_authority ? (uiStrings?.status_active || "⚠️ Active") : (uiStrings?.status_revoked || "✅ Revoked");
-    const washStatus = data.wash_trade_flag ? (uiStrings?.status_warn || "⚠️ Suspicious") : (uiStrings?.status_clean || "✅ Clean");
-    const slipPct = (Number(data.est_exit_slippage_bps || 0) / 100).toFixed(2);
+    const dq = data.data_quality || { mint_verified: true, whales_verified: true, market_verified: true, fully_verified: true };
+    const unvLbl = copyByLang({ "zh-TW": "⚠️ 未能驗證", "zh-CN": "⚠️ 未能验证", ko: "⚠️ 미검증", vi: "⚠️ Chưa xác minh", en: "⚠️ Unverified" });
+    const mintStatus = !dq.mint_verified ? unvLbl : (data.mint_authority ? (uiStrings?.status_active || "⚠️ Active") : (uiStrings?.status_revoked || "✅ Revoked"));
+    const freezeStatus = !dq.mint_verified ? unvLbl : (data.freeze_authority ? (uiStrings?.status_active || "⚠️ Active") : (uiStrings?.status_revoked || "✅ Revoked"));
+    const washStatus = !dq.market_verified ? unvLbl : (data.wash_trade_flag ? (uiStrings?.status_warn || "⚠️ Suspicious") : (uiStrings?.status_clean || "✅ Clean"));
+    const slipTxt = data.est_exit_slippage_bps == null ? unvLbl : `${(Number(data.est_exit_slippage_bps) / 100).toFixed(2)}%`;
+    const whalesTxt = data.top10_whales_pct == null ? (dq.whales_verified ? "N/A" : unvLbl) : `${data.top10_whales_pct}%`;
+    const programTxt = dq.mint_verified ? (data.token_program || "spl-token") : unvLbl;
+    const priceTxt = dq.market_verified ? fmtPrice(data.price_usd) : esc(unvLbl);
+    const tvlTxt = dq.market_verified ? fmtUsd(data.tvl_usd) : esc(unvLbl);
+    const volTxt = dq.market_verified ? fmtUsd(data.volume_24h_usd) : esc(unvLbl);
+    const dqBanner = dq.fully_verified ? "" : `<div class="sub-card" style="border-color:rgba(245,158,11,0.55);margin-bottom:12px;font-size:0.84rem">${esc(copyByLang({
+      "zh-TW": "⚠️ 部分鏈上／市場數據暫時未能驗證，評分已自動降級。「未能驗證」唔代表安全，請自行再核實。",
+      "zh-CN": "⚠️ 部分链上／市场数据暂时未能验证，评分已自动降级。“未能验证”不代表安全，请自行再核实。",
+      ko: "⚠️ 일부 온체인/시장 데이터를 확인하지 못해 점수가 자동 하향되었습니다. '미검증'은 안전을 의미하지 않습니다.",
+      vi: "⚠️ Một số dữ liệu on-chain/thị trường chưa xác minh được, điểm đã tự động hạ. 'Chưa xác minh' không có nghĩa là an toàn.",
+      en: "⚠️ Some on-chain / market data could not be verified right now, so the score was capped. 'Unverified' does NOT mean safe.",
+    }))}</div>`;
     const extList = (data.extensions && data.extensions.length) ? data.extensions.join(", ") : "None";
     const flagsHtml = (data.localized_flags && data.localized_flags.length)
       ? `<ul class="clean-list" style="margin-top:10px">${data.localized_flags.map((f) => `<li>⚠️ ${esc(f)}</li>`).join("")}</ul>`
@@ -184,17 +198,17 @@
     const unlockUsdc = Number(data.unlock_x402_price_usdc || 0.15).toFixed(2);
     const unlockSol = Number(data.unlock_x402_price_sol || 0.0008).toFixed(4);
     const dossierTitle = copyByLang({
-      "zh-TW": "🔒 Top-10 莊家錢包地址明細 & 四級逃生滑點表",
-      "zh-CN": "🔒 Top-10 庄家钱包地址明细 & 四级逃生滑点表",
-      ko: "🔒 Top-10 고래 지갑 주소 & 4단계 매도 슬리피지 표",
-      vi: "🔒 Top-10 ví cá voi & Bảng trượt giá thoát lệnh 4 mức",
-      en: "🔒 Top-10 Whale Wallets & 4-Tier Exit Impact Dossier",
+      "zh-TW": "🔒 Top-10 持倉帳戶明細 & 四級賣出報價表",
+      "zh-CN": "🔒 Top-10 持仓账户明细 & 四级卖出报价表",
+      ko: "🔒 Top-10 보유 계정 & 4단계 매도 견적표",
+      vi: "🔒 Top-10 tài khoản nắm giữ & Bảng báo giá bán 4 mức",
+      en: "🔒 Top-10 Holder Accounts & 4-Tier Sell Quote Ladder",
     });
     const dossierSub = copyByLang({
-      "zh-TW": "一鍵揭露頭十名大戶真實持倉地址（分辨 LP 池 vs 老鼠倉）＋ $500 / $2K / $5K / $10K 實測賣出淨得金額。",
-      "zh-CN": "一键揭露前十名大户真实持仓地址（分辨 LP 池 vs 老鼠仓）＋ $500 / $2K / $5K / $10K 实测卖出净得金额。",
-      ko: "상위 10개 홀더 지갑 주소(LP vs 내부자 식별) 및 $500~$10K 구간별 실제 매도 수령액 확인.",
-      en: "Reveal exact Top-10 holder accounts (spot insider clusters vs LP) + $500 / $2K / $5K / $10K net exit proceeds.",
+      "zh-TW": "頭十大持倉帳戶（連 Solscan 可追查持有人，可能包括 LP 池／交易所）＋ 用 Jupiter 實時報價計算 $500 / $2K / $5K / $10K 賣出淨得金額（報價失敗會標示「估算」）。",
+      "zh-CN": "前十大持仓账户（附 Solscan 链接可追查持有人，可能包括 LP 池／交易所）＋ 用 Jupiter 实时报价计算 $500 / $2K / $5K / $10K 卖出净得金额（报价失败会标示“估算”）。",
+      ko: "상위 10개 보유 토큰 계정(Solscan 링크, LP/거래소 포함 가능) + Jupiter 실시간 견적 기반 $500~$10K 매도 수령액(견적 실패 시 '추정' 표시).",
+      en: "Top-10 holder token accounts (Solscan links; may include LP pools / exchanges) + $500 / $2K / $5K / $10K sell proceeds from live Jupiter quotes (marked 'estimate' if a quote fails).",
     });
     const unlockSolBtnLbl = copyByLang({
       "zh-TW": `👻 一鍵解鎖 (~${unlockSol} SOL · $${unlockUsdc})`,
@@ -212,17 +226,17 @@
     const alts = Array.isArray(data.safe_alternatives) ? data.safe_alternatives : [];
     const altHeader = guard !== "ALLOW"
       ? copyByLang({
-          "zh-TW": "💡 呢隻幣有風險警示？即睇今日高分熱幣（一鍵切換安全買入）：",
-          "zh-CN": "💡 该币有风险警示？查看今日高分热币（一键切换安全买入）：",
-          ko: "💡 위험 플래그가 감지됨! 지금 거래 가능한 고득점 인기 코인 (원클릭 스왑):",
-          vi: "💡 Coin này có cảnh báo? Xem ngay Top coin điểm cao thanh khoản tốt:",
-          en: "💡 Risk flags on this coin? Top High-Score Movers right now (1-Click Safe Swap):",
+          "zh-TW": "💡 呢隻幣有風險警示？以下係鏈上已驗證或老牌高流動性嘅選擇（唔係投資建議）：",
+          "zh-CN": "💡 该币有风险警示？以下是链上已验证或老牌高流动性的选择（非投资建议）：",
+          ko: "💡 위험 플래그 감지! 온체인 검증 완료 또는 대형 유동성 코인 (투자 조언 아님):",
+          vi: "💡 Coin này có cảnh báo? Các lựa chọn đã xác minh on-chain hoặc blue-chip thanh khoản cao (không phải lời khuyên đầu tư):",
+          en: "💡 Risk flags on this coin? On-chain verified or established high-liquidity alternatives (not financial advice):",
         })
       : copyByLang({
-          "zh-TW": "🔥 其他高流動性熱門幣（一鍵切換買賣）：",
-          "zh-CN": "🔥 其他高流动性热门币（一键切换买卖）：",
-          ko: "🔥 다른 고유동성 인기 코인 (원클릭 스왑):",
-          en: "🔥 Other High-Liquidity Movers (1-Click Check & Swap):",
+          "zh-TW": "🔎 其他鏈上已驗證／老牌幣（撳入去睇完整報告）：",
+          "zh-CN": "🔎 其他链上已验证／老牌币（点进去看完整报告）：",
+          ko: "🔎 다른 검증 완료/대형 코인 (전체 리포트 보기):",
+          en: "🔎 Other verified / established coins (open full report):",
         });
     const safeAltHtml = alts.length
       ? `
@@ -232,10 +246,10 @@
             ${alts.map((a) => `
               <button type="button" class="safe-alt-item" data-alt-mint="${esc(a.mint)}" data-alt-sym="${esc(a.symbol)}">
                 <div class="safe-alt-top">
-                  <span>🟢 $${esc(a.symbol)}</span>
-                  <span class="safe-alt-cta">⚡ Swap →</span>
+                  <span>${a.verification === "blue_chip" ? "🏛" : "✅"} $${esc(a.symbol)}</span>
+                  <span class="safe-alt-cta">🔎 Check →</span>
                 </div>
-                <div class="muted" style="font-size:0.76rem">TVL ${fmtUsd(a.tvl_usd)} · Vol ${fmtUsd(a.volume_24h_usd)}</div>
+                <div class="muted" style="font-size:0.76rem">${a.verification === "blue_chip" ? "Blue-chip" : `On-chain verified · ${esc(a.est_safety_score)}/100`}${a.tvl_usd != null ? ` · TVL ${fmtUsd(a.tvl_usd)}` : ""}</div>
               </button>
             `).join("")}
           </div>
@@ -266,19 +280,20 @@
             <button class="btn secondary small" id="btn-share-card" type="button">${esc(shareBtnLbl)}</button>
           </div>
 
+          ${dqBanner}
           <div class="metrics-3">
-            <div class="metric-box"><small>${esc(uiStrings?.lbl_price || "Price")}</small><strong>${fmtPrice(data.price_usd)}</strong></div>
-            <div class="metric-box"><small>${esc(uiStrings?.lbl_liquidity || "Liquidity")}</small><strong>${fmtUsd(data.tvl_usd)}</strong></div>
-            <div class="metric-box"><small>${esc(uiStrings?.lbl_vol24 || "24h Volume")}</small><strong>${fmtUsd(data.volume_24h_usd)}</strong></div>
+            <div class="metric-box"><small>${esc(uiStrings?.lbl_price || "Price")}</small><strong>${priceTxt}</strong></div>
+            <div class="metric-box"><small>${esc(uiStrings?.lbl_liquidity || "Liquidity")}</small><strong>${tvlTxt}</strong></div>
+            <div class="metric-box"><small>${esc(uiStrings?.lbl_vol24 || "24h Volume")}</small><strong>${volTxt}</strong></div>
           </div>
 
           <div class="check-grid">
-            <div class="check-item"><small>${esc(uiStrings?.chk_program || "Token Program")}</small><strong>${esc(data.token_program || "spl-token")}</strong></div>
+            <div class="check-item"><small>${esc(uiStrings?.chk_program || "Token Program")}</small><strong>${esc(programTxt)}</strong></div>
             <div class="check-item"><small>${esc(uiStrings?.chk_mint_auth || "Mint Authority")}</small><strong>${esc(mintStatus)}</strong></div>
             <div class="check-item"><small>${esc(uiStrings?.chk_freeze_auth || "Freeze Authority")}</small><strong>${esc(freezeStatus)}</strong></div>
-            <div class="check-item"><small>${esc(uiStrings?.chk_whales || "Top-10 Whales")}</small><strong>${esc(data.top10_whales_pct)}%</strong></div>
+            <div class="check-item"><small>${esc(uiStrings?.chk_whales || "Top-10 Whales")}</small><strong>${esc(whalesTxt)}</strong></div>
             <div class="check-item"><small>${esc(uiStrings?.chk_wash || "Wash Volume")}</small><strong>${esc(washStatus)}</strong></div>
-            <div class="check-item"><small>${esc(uiStrings?.chk_slippage || "Exit Slippage ($5K)")}</small><strong>${esc(slipPct)}%</strong></div>
+            <div class="check-item"><small>${esc(uiStrings?.chk_slippage || "Exit Slippage ($5K)")}</small><strong>${esc(slipTxt)}</strong></div>
           </div>
 
           ${data.is_token_2022 ? `<p class="muted" style="margin:6px 0 0">Token-2022 Extensions: <code>${esc(extList)}</code></p>` : ""}
@@ -291,9 +306,9 @@
             </div>
             <div class="muted" style="font-size:0.83rem">${esc(dossierSub)}</div>
             <div class="blur-preview">
-              <span>#1 <span class="blur-tag">8xKp...9mQv (24.8%)</span></span> ·
-              <span>#2 <span class="blur-tag">4vBn...3pLw (11.4%)</span></span> ·
-              <span>$500→<span class="blur-tag">$496</span> | $10K→<span class="blur-tag">$7,420</span></span>
+              <span>#1 <span class="blur-tag">████...████ (██%)</span></span> ·
+              <span>#2 <span class="blur-tag">████...████ (██%)</span></span> ·
+              <span>$500→<span class="blur-tag">$███</span> | $10K→<span class="blur-tag">$█,███</span></span>
             </div>
             <div class="dossier-actions">
               <button class="btn primary small" id="btn-unlock-sol" type="button">${esc(unlockSolBtnLbl)}</button>
@@ -331,8 +346,9 @@
       const shareUrl = `${window.location.origin}/?token=${encodeURIComponent(data.mint)}`;
       const cardText = [
         `${emoji} $${data.symbol} Solana On-Chain Check (${data.safety_score}/100 · ${verdictText})`,
-        `• Mint/Freeze: ${mintStatus} / ${freezeStatus} | Top-10 Whales: ${data.top10_whales_pct}%`,
-        `• TVL: ${fmtUsd(data.tvl_usd)} | 24h Vol: ${fmtUsd(data.volume_24h_usd)} | Exit Slippage: ${slipPct}%`,
+        `• Mint/Freeze: ${mintStatus} / ${freezeStatus} | Top-10 Whales: ${whalesTxt}`,
+        `• TVL: ${dq.market_verified ? fmtUsd(data.tvl_usd) : unvLbl} | 24h Vol: ${dq.market_verified ? fmtUsd(data.volume_24h_usd) : unvLbl} | Exit Slippage: ${slipTxt}`,
+        `NFA / DYOR`,
         `👉 Free Check + 1-Click Buy/Sell: ${shareUrl}`,
       ].join("\n");
       try {
@@ -375,13 +391,13 @@
                   <td>#${esc(w.rank)}</td>
                   <td><a href="${esc(w.solscan_url)}" target="_blank" rel="noopener"><code>${esc(String(w.address || "").slice(0, 6))}...${esc(String(w.address || "").slice(-4))}</code> ↗</a></td>
                   <td>${Number(w.ui_amount || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}</td>
-                  <td><strong>${esc(w.pct_of_supply)}%</strong></td>
+                  <td><strong>${w.pct_of_supply != null ? esc(w.pct_of_supply) + "%" : "N/A"}</strong></td>
                 </tr>
               `).join("")}
             </tbody>
           </table>
         `
-        : `<p class="muted" style="margin:8px 0">Top-1: <strong>${esc(dos.top1_whale_pct)}%</strong> · Top-3: <strong>${esc(dos.top3_whales_pct)}%</strong> · Top-10: <strong>${esc(dos.top10_whales_pct)}%</strong></p>`;
+        : `<p class="muted" style="margin:8px 0">${esc(unvLbl)} — holder accounts unavailable right now.</p>`;
 
       const ladderHtml = ladder.length
         ? `
@@ -389,8 +405,9 @@
             ${ladder.map((l) => `
               <div class="ladder-cell">
                 <span class="muted">Sell $${Number(l.trade_size_usd).toLocaleString()}</span>
-                <strong>~${fmtUsd(l.est_net_usd)}</strong>
-                <span class="muted">Slip ${esc(l.est_slippage_pct)}% (${esc(l.risk_level)})</span>
+                <strong>${l.est_net_usd != null ? "~" + fmtUsd(l.est_net_usd) : esc(unvLbl)}</strong>
+                <span class="muted">${l.est_slippage_pct != null ? `Slip ${esc(l.est_slippage_pct)}% (${esc(l.risk_level)})` : ""}</span>
+                <span class="muted" style="font-size:0.72rem">${l.method === "jupiter_live" ? "⚡ Jupiter live quote" : (l.method === "estimate" ? "≈ estimate" : "")}</span>
               </div>
             `).join("")}
           </div>
@@ -402,7 +419,8 @@
           <h4>🔓 ${esc(data.symbol)} Whale &amp; Exit Impact Dossier</h4>
           <span class="chip allow">✅ Unlocked</span>
         </div>
-        <div class="muted" style="font-size:0.82rem">Top-1: <strong>${esc(dos.top1_whale_pct)}%</strong> · Top-3: <strong>${esc(dos.top3_whales_pct)}%</strong> · Top-10: <strong>${esc(dos.top10_whales_pct)}%</strong></div>
+        <div class="muted" style="font-size:0.82rem">Top-1: <strong>${dos.top1_whale_pct != null ? esc(dos.top1_whale_pct) + "%" : "N/A"}</strong> · Top-3: <strong>${dos.top3_whales_pct != null ? esc(dos.top3_whales_pct) + "%" : "N/A"}</strong> · Top-10: <strong>${dos.top10_whales_pct != null ? esc(dos.top10_whales_pct) + "%" : "N/A"}</strong></div>
+        <div class="muted" style="font-size:0.74rem;margin-top:4px">${esc(dos.holder_accounts_note || "")}</div>
         ${ladderHtml}
         ${whaleRows}
       `;
@@ -448,7 +466,7 @@
           stEl.textContent = `⏳ Confirming on Solana (${txSig.slice(0, 8)}... · ${attempt}/12)...`;
           await new Promise((r) => setTimeout(r, 1600));
           const dRes = await fetch(`/api/pro/dossier?token=${encodeURIComponent(data.mint)}&lang=${encodeURIComponent(currentLang)}`, {
-            headers: { "X-Payment-Signature": txSig },
+            headers: { "X-Payment-Signature": txSig, "X-Payment-Claim": bData.claim_token || "" },
           });
           if (dRes.ok) {
             const dos = await dRes.json();
@@ -575,8 +593,14 @@
         <div id="swap-live-preview" class="swap-est-box">⏳ Calculating live Jupiter route...</div>
         <button class="btn ${isBuy ? "primary" : "warn-btn"} full" id="btn-direct-swap" type="button">${esc(actionBtnLbl)}</button>
         <div id="swap-status-box" class="muted mt-12 hidden"></div>
+        <div class="muted" style="font-size:0.74rem;margin-top:8px">${esc(copyByLang({
+          "zh-TW": `Phantom 簽名畫面會顯示一筆 0.5% 平台費轉去 AlphaGate 錢包 (${String(data.fee_recipient || "").slice(0, 4)}…${String(data.fee_recipient || "").slice(-4)})，屬正常收費。NFA / DYOR。`,
+          "zh-CN": `Phantom 签名画面会显示一笔 0.5% 平台费转给 AlphaGate 钱包 (${String(data.fee_recipient || "").slice(0, 4)}…${String(data.fee_recipient || "").slice(-4)})，属正常收费。NFA / DYOR。`,
+          ko: `Phantom 서명 화면에 AlphaGate 지갑(${String(data.fee_recipient || "").slice(0, 4)}…${String(data.fee_recipient || "").slice(-4)})으로의 0.5% 수수료가 표시됩니다. NFA / DYOR.`,
+          en: `Your wallet will show a 0.5% platform fee transfer to the AlphaGate wallet (${String(data.fee_recipient || "").slice(0, 4)}…${String(data.fee_recipient || "").slice(-4)}). NFA / DYOR.`,
+        }))}</div>
         <div class="swap-fallback-row">
-          <span>⚡ Jupiter Protected · 0.5% Guard</span>
+          <span>${esc(copyByLang({ "zh-TW": "Jupiter 路由 · AlphaGate 收 0.5% 平台費", "zh-CN": "Jupiter 路由 · AlphaGate 收 0.5% 平台费", ko: "Jupiter 라우팅 · AlphaGate 플랫폼 수수료 0.5%", en: "Jupiter routing · 0.5% AlphaGate platform fee" }))}</span>
           ${!hasPhantomExt
             ? `<span class="swap-pills"><a class="mini-pill" href="${esc(phantomDeepHref)}">👻 Phantom App</a><a class="mini-pill" href="${esc(solflareDeepHref)}">☀️ Solflare App</a></span>`
             : `<span>👻 Phantom Ready</span>`}

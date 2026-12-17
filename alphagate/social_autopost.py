@@ -103,6 +103,9 @@ _X_RISK_NOTES: dict[str, tuple[str, str, str]] = {
     "wash_volume_anomaly": ("Wash-vol flag", "異常刷量警示", "워시거래 주의"),
     "whale_concentration_high": ("High whale %", "莊家高度控盤", "고래 집중 주의"),
     "high_exit_slippage": ("Thin exit liq", "賣出滑點偏高", "슬리피지 높음"),
+    "onchain_unverified": ("Unverified", "未能驗證", "미검증"),
+    "whales_unverified": ("Holders unverified", "持倉未驗證", "보유자 미검증"),
+    "market_data_unverified": ("No live market data", "池數據未驗證", "시장데이터 없음"),
     "ALLOW": ("Clean on-chain", "暫無高危陷阱", "온체인 안전"),
     "WARN": ("Caution flags", "中度風險留意", "리스크 주의"),
     "BLOCK": ("High risk trap", "極高危勿亂衝", "고위험 스캠"),
@@ -142,7 +145,7 @@ def format_x_spotlight_post(rep: dict[str, Any], base_url: str) -> str:
             f"{sep}"
             f"CA: {mint}"
             f"{sep}"
-            f"More detail in WebSite/Telegram Channel"
+            f"More detail in WebSite/Telegram Channel · NFA/DYOR"
         )
 
     text = _render(sym, spaced=True)
@@ -182,7 +185,8 @@ def format_tg_channel_post(rep: dict[str, Any], base_url: str) -> tuple[str, dic
         f"EN: {en_note}\n"
         f"繁: {zh_note}\n"
         f"KR: {ko_note}\n\n"
-        f"CA: {mint}"
+        f"CA: {mint}\n\n"
+        f"⚠️ NFA / DYOR · AlphaGate swaps include a 0.5% platform fee / 經 AlphaGate Swap 收 0.5% 平台費"
     )
 
     base = base_url.rstrip("/")
@@ -525,20 +529,32 @@ class SocialAutoPoster:
 
         candidates = self.engines.pick_spotlight_tokens(limit=12)
         chosen: dict[str, Any] | None = None
+        rep: dict[str, Any] | None = None
+        audited = 0
         for item in candidates:
             mint = str(item.get("mint") or "").strip()
             if not mint:
                 continue
             if self.store.cache_get(f"autoposted:{mint}"):
                 continue
+            if audited >= 5:
+                break
+            audited += 1
+            try:
+                cand_rep = self.engines.quick_risk_preview(mint, lang="en")
+            except Exception:
+                continue
+            # Never publish a coin whose on-chain / holder / market data could not be verified
+            if not (cand_rep.get("data_quality") or {}).get("fully_verified"):
+                continue
             chosen = item
+            rep = cand_rep
             break
 
-        if not chosen:
-            return {"posted": False, "reason": "all_candidates_recently_posted"}
+        if not chosen or rep is None:
+            return {"posted": False, "reason": "no_fully_verified_candidate"}
 
         mint = str(chosen["mint"])
-        rep = self.engines.quick_risk_preview(mint, lang="en")
         self.store.cache_set(f"autoposted:{mint}", True, ttl_sec=86400.0)
 
         x_ok = False
