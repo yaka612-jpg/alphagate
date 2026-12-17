@@ -15,6 +15,7 @@
         <a class="btn secondary small" href="https://x.com/AlphaGateSol" target="_blank" rel="noopener">𝕏 @AlphaGateSol</a>
         <a class="btn secondary small" href="https://t.me/AlphaGateAlerts" target="_blank" rel="noopener">📢 Alerts</a>
         <a class="btn secondary small" href="https://t.me/AlphaGateSol_bot" target="_blank" rel="noopener">🤖 Bot</a>
+        <button id="btn-open-api-modal" class="btn secondary small" type="button">🔑 API / x402</button>
         <select id="lang-select" class="lang-select" aria-label="Language"></select>
         <button id="btn-connect-wallet" class="btn secondary small" type="button">👻 Connect Phantom</button>
       </div>
@@ -44,6 +45,7 @@
     <a href="https://x.com/AlphaGateSol" target="_blank" rel="noopener">𝕏 @AlphaGateSol</a> ·
     <a href="https://t.me/AlphaGateAlerts" target="_blank" rel="noopener">📢 Alerts (@AlphaGateAlerts)</a> ·
     <a href="https://t.me/AlphaGateSol_bot" target="_blank" rel="noopener">🤖 Bot (@AlphaGateSol_bot)</a> ·
+    <a href="#api-keys" id="footer-open-api-modal">🔑 Buy API Key ($10 / $19)</a> ·
     <a href="/.well-known/mcp.json" target="_blank">Bot / MCP API (x402)</a> ·
     <a href="/.well-known/x402.json" target="_blank">x402 Manifest</a> ·
     <a href="/sitemap.xml" target="_blank">8-Lang SEO Sitemap</a> ·
@@ -53,6 +55,88 @@
       Swaps executed through AlphaGate include a 0.5% platform fee, shown in your wallet before you sign. Crypto assets are highly volatile and you may lose all funds.
     </p>
   </footer>
+
+  <div id="api-storefront-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="card-head">
+        <h3>🔑 AlphaGate Developer API Keys &amp; x402 V2 Agent Gateway</h3>
+        <button id="btn-close-api-modal" class="btn secondary small" type="button">✕ Close</button>
+      </div>
+      <p class="muted" style="margin:0 0 10px">
+        Integrate real-time Solana Token-2022 trap checks, LP-vs-EOA whale separation, Helius insider bundle forensics &amp; 4-tier Jupiter exit quotes into your trading bot, sniper, or Claude/Cursor MCP agent.
+      </p>
+
+      <div class="pricing-grid-3">
+        <div class="plan-box">
+          <div>
+            <span class="chip">⚡ x402 V2 Gasless</span>
+            <div class="plan-price">$0.02 <small class="muted">/ call</small></div>
+            <p class="muted" style="font-size:0.82rem;margin:6px 0">
+              Zero signup. Pay per call via <code>@x402/svm</code> (PayAI gasless facilitator on <code>solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp</code>) or native SOL.
+            </p>
+          </div>
+          <a class="btn secondary small" href="/.well-known/x402.json" target="_blank" rel="noopener">📄 View x402 V2 Manifest</a>
+        </div>
+
+        <div class="plan-box featured">
+          <div>
+            <span class="chip allow">🔥 Credit Pack</span>
+            <div class="plan-price">$10 <small class="muted">/ 800 calls</small></div>
+            <p class="muted" style="font-size:0.82rem;margin:6px 0">
+              $0.0125/call · Never expires · Instant <code>Bearer ag_live_...</code> API Key for REST &amp; MCP tools.
+            </p>
+          </div>
+          <div class="row">
+            <button class="btn primary small" data-buy-plan="credit_pack" data-buy-cur="SOL" type="button">👻 Pay SOL</button>
+            <button class="btn secondary small" data-buy-plan="credit_pack" data-buy-cur="USDC" type="button">💵 10 USDC</button>
+          </div>
+        </div>
+
+        <div class="plan-box">
+          <div>
+            <span class="chip">🚀 Pro Monthly</span>
+            <div class="plan-price">$19 <small class="muted">/ 5,000 calls</small></div>
+            <p class="muted" style="font-size:0.82rem;margin:6px 0">
+              $0.0038/call (30 days) · High-throughput REST &amp; MCP key for active sniper bots &amp; AI swarms.
+            </p>
+          </div>
+          <div class="row">
+            <button class="btn primary small" data-buy-plan="pro_monthly" data-buy-cur="SOL" type="button">👻 Pay SOL</button>
+            <button class="btn secondary small" data-buy-plan="pro_monthly" data-buy-cur="USDC" type="button">💵 19 USDC</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="api-key-purchase-status" class="pay-box hidden"></div>
+
+      <div class="sub-card" style="margin-top:12px">
+        <h4>🔍 Check Existing API Key Balance</h4>
+        <div class="row">
+          <input id="api-key-check-input" type="text" placeholder="Paste your ag_live_... API key" />
+          <button id="btn-check-api-key" class="btn secondary small" type="button">Check Credits</button>
+        </div>
+        <div id="api-key-check-result" class="muted mt-12 hidden"></div>
+      </div>
+
+      <details style="margin-top:12px">
+        <summary>💻 Quick Integration: REST cURL &amp; Claude / Cursor MCP Config</summary>
+        <div class="codebox" id="api-quickstart-code">curl -H "Authorization: Bearer ag_live_YOUR_KEY" \
+  "https://alphagate402.xyz/api/pro/dossier?token=DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263&amp;lang=zh-TW"
+
+# MCP HTTP JSON-RPC Endpoint:
+POST https://alphagate402.xyz/mcp</div>
+      </details>
+
+      <details id="wsol-setup-details" style="margin-top:10px">
+        <summary>⚙️ Merchant Native Jupiter WSOL Fee Account Status</summary>
+        <div class="row" style="margin-top:8px">
+          <span class="muted" style="font-size:0.8rem">Initialize merchant WSOL ATA (~0.00204 SOL refundable rent) so 100% of SOL swaps settle inside Jupiter's official feeAccount without external EOA transfer prompts.</span>
+          <button id="btn-init-wsol-ata" class="btn secondary small" type="button">⚡ Check / Init WSOL ATA</button>
+        </div>
+        <div id="wsol-ata-status" class="muted mt-12 hidden" style="font-size:0.8rem"></div>
+      </details>
+    </div>
+  </div>
 
   <script src="/static/app.js"></script>
 </body>

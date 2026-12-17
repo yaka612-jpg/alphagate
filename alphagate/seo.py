@@ -64,10 +64,17 @@ def render_seo_token_report_html(
         f"https://phantom.app/ul/browse/{urllib.parse.quote(term_url + '&inapp=1', safe='')}"
         f"?ref={urllib.parse.quote(base, safe='')}"
     )
+    plinks = preview.get("partner_links") or {}
+    gmgn_url = str(plinks.get("gmgn_web_url") or f"https://gmgn.ai/sol/token/{mint}")
+    trojan_url = str(plinks.get("trojan_tg_url") or "https://t.me/solana_trojanbot")
     if swap_info.get("enabled"):
         swap_cta_html = (
             f'<a class="btn secondary" href="{html.escape(phantom_deep_url)}" '
-            f'rel="noopener">👻 Phantom App (0.5% platform fee)</a>'
+            f'rel="noopener">👻 Phantom App (0.5% fee)</a>'
+            f'<a class="btn secondary" href="{html.escape(gmgn_url)}" target="_blank" '
+            f'rel="noopener">⚡ Trade on GMGN</a>'
+            f'<a class="btn secondary" href="{html.escape(trojan_url)}" target="_blank" '
+            f'rel="noopener">🐴 Snipe on Trojan</a>'
         )
     else:
         swap_cta_html = f'<div class="block-banner">{html.escape(ui["block_no_swap"])}</div>'

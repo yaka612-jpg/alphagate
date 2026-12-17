@@ -13,9 +13,14 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from .config import SOL_MINT, Settings
+from .config import SOL_MINT, Settings, build_partner_trade_links
 from .i18n import localize_audit_summary, localize_risk_flags, resolve_lang
-from .solana_pay import SolanaRPCClient, build_monetized_jupiter_swap, is_valid_solana_address
+from .solana_pay import (
+    SolanaRPCClient,
+    build_monetized_jupiter_swap,
+    enrich_holders_with_helius_forensics,
+    is_valid_solana_address,
+)
 from .store import AlphaGateStore
 
 KNOWN_TOKENS: dict[str, dict[str, Any]] = {
@@ -75,6 +80,7 @@ class AlphaGateEngines:
         market_fetcher: Any = None,
         swap_builder: Any = None,
         quote_fetcher: Any = None,
+        helius_tx_fetcher: Any = None,
     ) -> None:
         self.settings = settings
         self.store = store
@@ -82,6 +88,7 @@ class AlphaGateEngines:
         self._market_fetcher = market_fetcher
         self._swap_builder = swap_builder
         self._quote_fetcher = quote_fetcher
+        self._helius_tx_fetcher = helius_tx_fetcher
         self._ctx = _ssl_context()
 
     def resolve_token(self, token_query: str) -> tuple[str, str, dict[str, Any]]:
@@ -359,6 +366,10 @@ class AlphaGateEngines:
             "decimals": 6,
             "extensions": [],
             "top10_whales_pct": None,
+            "raw_top10_pct": None,
+            "lp_locked_pct": 0.0,
+            "burner_whale_count": 0,
+            "holders_snapshot": [],
         }
         supply = None
         try:
@@ -386,10 +397,22 @@ class AlphaGateEngines:
                 result["whales_verified"] = True
             else:
                 try:
-                    top10 = self.rpc.get_top10_whale_pct(mint, supply)
-                    if top10 is not None:
-                        result["top10_whales_pct"] = float(top10)
-                        result["whales_verified"] = True
+                    if hasattr(self.rpc, "inspect_holders_forensics"):
+                        hf = self.rpc.inspect_holders_forensics(mint, supply)
+                        non_lp = hf.get("non_lp_top10_pct")
+                        if non_lp is not None:
+                            result["top10_whales_pct"] = float(non_lp)
+                            result["raw_top10_pct"] = float(hf.get("raw_top10_pct") or non_lp)
+                            result["lp_locked_pct"] = float(hf.get("lp_locked_pct") or 0.0)
+                            result["burner_whale_count"] = int(hf.get("burner_whale_count") or 0)
+                            result["holders_snapshot"] = list(hf.get("holders") or [])
+                            result["whales_verified"] = True
+                    else:
+                        top10 = self.rpc.get_top10_whale_pct(mint, supply)
+                        if top10 is not None:
+                            result["top10_whales_pct"] = float(top10)
+                            result["raw_top10_pct"] = float(top10)
+                            result["whales_verified"] = True
                 except Exception:
                     pass
 
@@ -460,9 +483,13 @@ class AlphaGateEngines:
             penalty += 20
         if not whales_ok:
             flags.append("whales_unverified")
-        elif top10 is not None and top10 >= 55.0:
-            flags.append("whale_concentration_high")
-            penalty += 18
+        else:
+            if top10 is not None and top10 >= 55.0:
+                flags.append("whale_concentration_high")
+                penalty += 18
+            if int(rpc.get("burner_whale_count") or 0) >= 3:
+                flags.append("burner_cluster_suspected")
+                penalty += 15
         if not market_ok:
             flags.append("market_data_unverified")
         elif est_slippage_bps is not None and est_slippage_bps >= 350.0:
@@ -515,6 +542,9 @@ class AlphaGateEngines:
             "mint_authority": rpc.get("mint_authority"),
             "freeze_authority": rpc.get("freeze_authority"),
             "top10_whales_pct": top10,
+            "raw_top10_pct": rpc.get("raw_top10_pct"),
+            "lp_locked_pct": float(rpc.get("lp_locked_pct") or 0.0),
+            "burner_whale_count": int(rpc.get("burner_whale_count") or 0),
             "trade_size_usd": trade_size_usd,
             "est_exit_slippage_bps": est_slippage_bps,
             "kyle_lambda_bps_per_1k": kyle_lambda_bps_per_1k,
@@ -749,6 +779,9 @@ class AlphaGateEngines:
             "mint_authority": core["mint_authority"],
             "freeze_authority": core["freeze_authority"],
             "top10_whales_pct": core["top10_whales_pct"],
+            "raw_top10_pct": core.get("raw_top10_pct"),
+            "lp_locked_pct": core.get("lp_locked_pct", 0.0),
+            "burner_whale_count": core.get("burner_whale_count", 0),
             "est_exit_slippage_bps": core["est_exit_slippage_bps"],
             "kyle_lambda_bps_per_1k": core["kyle_lambda_bps_per_1k"],
             "risk_flag_keys": core["risk_flag_keys"],
@@ -764,6 +797,7 @@ class AlphaGateEngines:
             "unlock_endpoint": f"/api/pro/dossier?token={core['mint']}&lang={norm_lang}",
             "seo_report_url": f"{base}/report/{norm_lang}/{core['symbol']}",
             "monetized_swap": monetized_swap,
+            "partner_links": build_partner_trade_links(self.settings, core["mint"]),
             "safe_alternatives": self.pick_safe_alternatives(core["mint"], limit=3),
             "data_source": core["data_source"],
         }
@@ -854,25 +888,49 @@ class AlphaGateEngines:
         core["localized_summary"] = localize_audit_summary(core, norm_lang)
 
         mint = core["mint"]
-        whale_cache_key = f"whale_accts:{mint}"
-        whales = self.store.cache_get(whale_cache_key)
-        if whales is None:
-            whales = []
-            if mint != SOL_MINT and hasattr(self.rpc, "get_top10_whale_accounts"):
-                try:
-                    whales = list(self.rpc.get_top10_whale_accounts(mint) or [])
-                except Exception:
-                    whales = []
-            self.store.cache_set(whale_cache_key, whales, self.settings.cache_ttl_sec if whales else 20.0)
+        whale_cache_key = f"whale_forensics:{mint}"
+        cached_bundle = self.store.cache_get(whale_cache_key)
+        if isinstance(cached_bundle, dict) and "whales" in cached_bundle:
+            whales = cached_bundle["whales"]
+            forensics = cached_bundle.get("forensics") or {}
+        else:
+            rpc_cached = self.store.cache_get(f"rpc_audit:{mint}") or {}
+            snap_holders = list(rpc_cached.get("holders_snapshot") or [])
+            if snap_holders:
+                whales = [dict(h) for h in snap_holders]
+            else:
+                whales = []
+                if mint != SOL_MINT and hasattr(self.rpc, "get_top10_whale_accounts"):
+                    try:
+                        whales = list(self.rpc.get_top10_whale_accounts(mint) or [])
+                    except Exception:
+                        whales = []
+            forensics = enrich_holders_with_helius_forensics(
+                whales,
+                self.settings.helius_api_key,
+                fetcher_fn=self._helius_tx_fetcher,
+            )
+            self.store.cache_set(
+                whale_cache_key,
+                {"whales": whales, "forensics": forensics},
+                self.settings.cache_ttl_sec * 3 if whales else 20.0,
+            )
 
+        if forensics.get("shared_funder_detected") and "shared_funder_cluster" not in core["risk_flag_keys"]:
+            core["risk_flag_keys"] = [*core["risk_flag_keys"], "shared_funder_cluster"]
+            core["localized_flags"] = localize_risk_flags(core["risk_flag_keys"], norm_lang)
+
+        eoa_whales = [w for w in whales if not w.get("is_lp_or_program")]
         core["top10_whales"] = whales
+        core["insider_forensics"] = forensics
         core["holder_accounts_note"] = (
-            "Addresses are SPL token accounts (may include LP pools, CEX or program vaults). "
-            "Open on Solscan to identify the owner."
+            "LP / AMM program vaults are automatically separated from human EOA wallets. "
+            "Funding sources & fresh-wallet (<48h) flags are traced via Helius."
         )
-        core["top1_whale_pct"] = round(float(whales[0]["pct_of_supply"]), 2) if whales else None
-        core["top3_whales_pct"] = round(sum(float(w.get("pct_of_supply") or 0.0) for w in whales[:3]), 2) if whales else None
+        core["top1_whale_pct"] = round(float(eoa_whales[0]["pct_of_supply"]), 2) if eoa_whales else (round(float(whales[0]["pct_of_supply"]), 2) if whales else None)
+        core["top3_whales_pct"] = round(sum(float(w.get("pct_of_supply") or 0.0) for w in eoa_whales[:3]), 2) if eoa_whales else (round(sum(float(w.get("pct_of_supply") or 0.0) for w in whales[:3]), 2) if whales else None)
         core["exit_slippage_ladder"] = self.build_exit_ladder(core)
+        core["partner_links"] = build_partner_trade_links(self.settings, mint)
 
         if core["swap_guard"] != "BLOCK":
             core["monetized_swap"] = {

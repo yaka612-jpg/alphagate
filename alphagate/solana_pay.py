@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import hmac
 import json
@@ -23,6 +24,22 @@ COMPUTE_BUDGET_PROGRAM_ID = "ComputeBudget111111111111111111111111111111"
 MEMO_PROGRAM_ID = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"
 TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
 TOKEN_2022_PROGRAM_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+ATA_PROGRAM_ID = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+
+KNOWN_DEX_LP_PROGRAMS: dict[str, str] = {
+    "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA": "PumpSwap AMM LP",
+    "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P": "Pump.fun Bonding Curve",
+    "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8": "Raydium AMM LP",
+    "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK": "Raydium CLMM LP",
+    "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C": "Raydium CPMM LP",
+    "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo": "Meteora DLMM LP",
+    "Eo7WjKq67rjJQSZxS6z3YkapzY3eMj6Xy8X5EQVn5UaB": "Meteora Dynamic LP",
+    "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG": "Meteora DAMM LP",
+    "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc": "Orca Whirlpool LP",
+}
+
+_ED25519_P = (1 << 255) - 19
+_ED25519_D = (-121665 * pow(121666, _ED25519_P - 2, _ED25519_P)) % _ED25519_P
 
 _B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 _B58_INDEX = {ch: idx for idx, ch in enumerate(_B58_ALPHABET)}
@@ -69,6 +86,89 @@ def is_valid_solana_address(address: str) -> bool:
         return bool(address) and len(b58decode(address.strip())) == 32
     except ValueError:
         return False
+
+
+def _is_on_ed25519_curve(pt: bytes) -> bool:
+    if len(pt) != 32:
+        return False
+    y = int.from_bytes(pt, "little") & ((1 << 255) - 1)
+    if y >= _ED25519_P:
+        return False
+    y2 = (y * y) % _ED25519_P
+    u = (y2 - 1) % _ED25519_P
+    v = (_ED25519_D * y2 + 1) % _ED25519_P
+    x2 = (u * pow(v, _ED25519_P - 2, _ED25519_P)) % _ED25519_P
+    if x2 == 0:
+        return (pt[31] >> 7) == 0
+    return pow(x2, (_ED25519_P - 1) // 2, _ED25519_P) == 1
+
+
+def find_program_address(seeds: list[bytes], program_id: str) -> tuple[str, int]:
+    prog_b = b58decode(program_id.strip())
+    for nonce in range(255, -1, -1):
+        digest = hashlib.sha256(b"".join(seeds) + bytes([nonce]) + prog_b + b"ProgramDerivedAddress").digest()
+        if not _is_on_ed25519_curve(digest):
+            return b58encode(digest), nonce
+    raise ValueError("Unable to derive valid Solana PDA")
+
+
+def derive_associated_token_address(
+    owner_pubkey: str,
+    mint_pubkey: str,
+    token_program_id: str = TOKEN_PROGRAM_ID,
+) -> str:
+    """Deterministically derive the canonical SPL Associated Token Account (ATA) PDA."""
+    pda, _ = find_program_address(
+        [
+            b58decode(owner_pubkey.strip()),
+            b58decode(token_program_id.strip()),
+            b58decode(mint_pubkey.strip()),
+        ],
+        ATA_PROGRAM_ID,
+    )
+    return pda
+
+
+def build_unsigned_create_ata_tx(
+    payer_pubkey: str,
+    owner_pubkey: str,
+    mint_pubkey: str,
+    recent_blockhash: str,
+    token_program_id: str = TOKEN_PROGRAM_ID,
+) -> tuple[str, str]:
+    """Build a base64 unsigned legacy tx invoking AssociatedTokenAccount::CreateIdempotent (ix=1)."""
+    ata_pubkey = derive_associated_token_address(owner_pubkey, mint_pubkey, token_program_id)
+    payer_b = b58decode(payer_pubkey.strip())
+    ata_b = b58decode(ata_pubkey)
+    owner_b = b58decode(owner_pubkey.strip())
+    mint_b = b58decode(mint_pubkey.strip())
+    sys_b = b58decode(SYSTEM_PROGRAM_ID)
+    tok_b = b58decode(token_program_id.strip())
+    ata_prog_b = b58decode(ATA_PROGRAM_ID)
+    bh_b = b58decode(recent_blockhash.strip())
+
+    if payer_b == owner_b:
+        accounts = [payer_b, ata_b, mint_b, sys_b, tok_b, ata_prog_b]
+        header = bytes([1, 0, 4])
+        ix_accs = bytes([0, 1, 0, 2, 3, 4])
+        prog_idx = 5
+    else:
+        accounts = [payer_b, ata_b, owner_b, mint_b, sys_b, tok_b, ata_prog_b]
+        header = bytes([1, 0, 5])
+        ix_accs = bytes([0, 1, 2, 3, 4, 5])
+        prog_idx = 6
+
+    ix = bytes([prog_idx]) + encode_compact_u16(6) + ix_accs + encode_compact_u16(1) + b"\x01"
+    message = (
+        header
+        + encode_compact_u16(len(accounts))
+        + b"".join(accounts)
+        + bh_b
+        + encode_compact_u16(1)
+        + ix
+    )
+    raw_tx = encode_compact_u16(1) + (b"\x00" * 64) + message
+    return base64.b64encode(raw_tx).decode("ascii"), ata_pubkey
 
 
 def encode_compact_u16(value: int) -> bytes:
@@ -376,6 +476,221 @@ class SolanaRPCClient:
             )
         return rows
 
+    def inspect_holders_forensics(
+        self,
+        mint_address: str,
+        supply_raw: str | int | None = None,
+    ) -> dict[str, Any]:
+        """Separate AMM/LP program vaults from true EOA whale wallets & flag low-SOL (<0.08 SOL) burner clusters."""
+        if mint_address == SOL_MINT:
+            return {
+                "raw_top10_pct": None,
+                "non_lp_top10_pct": None,
+                "lp_locked_pct": 0.0,
+                "burner_whale_count": 0,
+                "holders": [],
+            }
+        res = self.call("getTokenLargestAccounts", [mint_address])
+        items = (res or {}).get("value") or []
+        if not items:
+            return {
+                "raw_top10_pct": None,
+                "non_lp_top10_pct": None,
+                "lp_locked_pct": 0.0,
+                "burner_whale_count": 0,
+                "holders": [],
+            }
+        total = int(supply_raw) if supply_raw else 0
+        if total <= 0:
+            sup_res = self.call("getTokenSupply", [mint_address])
+            total = int(((sup_res or {}).get("value") or {}).get("amount") or 0)
+        if total <= 0:
+            return {
+                "raw_top10_pct": None,
+                "non_lp_top10_pct": None,
+                "lp_locked_pct": 0.0,
+                "burner_whale_count": 0,
+                "holders": [],
+            }
+
+        top_items = items[:10]
+        atas = [str(it.get("address") or "") for it in top_items]
+        ata_owners: list[str] = [""] * len(atas)
+        owner_meta: dict[str, tuple[str, int]] = {}
+
+        try:
+            multi_ata = (self.call("getMultipleAccounts", [atas, {"encoding": "jsonParsed"}]) or {}).get("value")
+            if isinstance(multi_ata, list) and len(multi_ata) == len(atas):
+                for idx, acc in enumerate(multi_ata):
+                    ow = str((((acc or {}).get("data") or {}).get("parsed") or {}).get("info", {}).get("owner") or "")
+                    ata_owners[idx] = ow
+                uniq_owners = [ow for ow in dict.fromkeys(ata_owners) if ow]
+                if uniq_owners:
+                    multi_ow = (self.call("getMultipleAccounts", [uniq_owners, {"encoding": "base64"}]) or {}).get("value")
+                    if isinstance(multi_ow, list) and len(multi_ow) == len(uniq_owners):
+                        for ow, oacc in zip(uniq_owners, multi_ow):
+                            if isinstance(oacc, dict):
+                                owner_meta[ow] = (
+                                    str(oacc.get("owner") or SYSTEM_PROGRAM_ID),
+                                    int(oacc.get("lamports") or 0),
+                                )
+        except Exception:
+            pass
+
+        rows: list[dict[str, Any]] = []
+        raw_sum = 0
+        non_lp_sum = 0
+        lp_sum = 0
+        burner_count = 0
+
+        for idx, it in enumerate(top_items, start=1):
+            ata = str(it.get("address") or "")
+            raw_amt = int(it.get("amount") or 0)
+            dec = int(it.get("decimals") if it.get("decimals") is not None else 6)
+            ui_val = it.get("uiAmount")
+            if ui_val is None:
+                ui_val = round(raw_amt / (10 ** dec), 4) if dec >= 0 else float(raw_amt)
+            pct = round(min(100.0, (raw_amt / total) * 100.0), 2)
+            raw_sum += raw_amt
+
+            owner_wallet = ata_owners[idx - 1] if idx - 1 < len(ata_owners) else ""
+            ow_prog, ow_lamports = owner_meta.get(owner_wallet, ("", -1))
+            is_lp = bool(ow_prog and ow_prog != SYSTEM_PROGRAM_ID)
+            owner_sol = round(ow_lamports / 1e9, 4) if ow_lamports >= 0 else None
+            is_burner = bool((not is_lp) and (ow_lamports >= 0) and (ow_lamports < 80_000_000) and (pct >= 1.0))
+
+            if is_lp:
+                lp_sum += raw_amt
+                label = KNOWN_DEX_LP_PROGRAMS.get(ow_prog, "Program / LP Vault")
+            else:
+                non_lp_sum += raw_amt
+                if is_burner:
+                    burner_count += 1
+                    label = "Low-SOL Burner Whale (<0.08 SOL)"
+                else:
+                    label = "EOA Holder Wallet"
+
+            target_addr = owner_wallet or ata
+            rows.append(
+                {
+                    "rank": idx,
+                    "address": ata,
+                    "owner_wallet": owner_wallet or None,
+                    "owner_program": ow_prog or None,
+                    "is_lp_or_program": is_lp,
+                    "entity_label": label,
+                    "owner_sol_balance": owner_sol,
+                    "is_low_sol_burner": is_burner,
+                    "ui_amount": round(float(ui_val), 4),
+                    "pct_of_supply": pct,
+                    "solscan_url": f"https://solscan.io/account/{target_addr}" if target_addr else "https://solscan.io",
+                }
+            )
+
+        return {
+            "raw_top10_pct": round(min(100.0, (raw_sum / total) * 100.0), 2),
+            "non_lp_top10_pct": round(min(100.0, (non_lp_sum / total) * 100.0), 2),
+            "lp_locked_pct": round(min(100.0, (lp_sum / total) * 100.0), 2),
+            "burner_whale_count": burner_count,
+            "holders": rows,
+        }
+
+
+def enrich_holders_with_helius_forensics(
+    holders: list[dict[str, Any]],
+    helius_api_key: str,
+    timeout_sec: float = 4.5,
+    fetcher_fn: Callable[[str], list[dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
+    """Use Helius Enhanced Transactions API to detect fresh (<48h) whale wallets & shared SOL funding clusters."""
+    api_key = (helius_api_key or "").strip()
+    if not holders or (not api_key and fetcher_fn is None):
+        return {"enriched": False, "shared_funder_detected": False, "shared_funders": [], "fresh_whale_count": 0}
+
+    eoa_rows = [h for h in holders if not h.get("is_lp_or_program") and (h.get("owner_wallet") or h.get("address"))][:6]
+    if not eoa_rows:
+        return {"enriched": True, "shared_funder_detected": False, "shared_funders": [], "fresh_whale_count": 0}
+
+    ctx = _ssl_context()
+
+    def _fetch_one(wallet: str) -> tuple[str, dict[str, Any]]:
+        try:
+            if fetcher_fn is not None:
+                txs = fetcher_fn(wallet)
+            else:
+                url = f"https://api.helius.xyz/v0/addresses/{wallet}/transactions?api-key={urllib.parse.quote(api_key)}&limit=25"
+                req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "AlphaGate/1.0"})
+                with urllib.request.urlopen(req, timeout=timeout_sec, context=ctx) as resp:
+                    txs = json.loads(resp.read().decode("utf-8"))
+            if not isinstance(txs, list) or not txs:
+                return wallet, {}
+            oldest = txs[-1] if isinstance(txs[-1], dict) else {}
+            ts = float(oldest.get("timestamp") or 0.0)
+            age_h = round(max(0.0, (time.time() - ts) / 3600.0), 1) if ts > 0 else None
+            funder = ""
+            for tx in reversed(txs):
+                for nt in tx.get("nativeTransfers") or []:
+                    if nt.get("toUserAccount") == wallet and nt.get("fromUserAccount") and nt.get("fromUserAccount") != wallet:
+                        funder = str(nt["fromUserAccount"])
+                        break
+                if funder:
+                    break
+            if not funder:
+                fp = str(oldest.get("feePayer") or "")
+                if fp and fp != wallet:
+                    funder = fp
+            is_fresh = bool(len(txs) < 25 and age_h is not None and age_h <= 48.0)
+            return wallet, {
+                "funded_by": funder or None,
+                "recent_window_age_hours": age_h,
+                "tx_sample_count": len(txs),
+                "is_fresh_wallet": is_fresh,
+            }
+        except Exception:
+            return wallet, {}
+
+    targets = [str(h.get("owner_wallet") or h.get("address")) for h in eoa_rows]
+    funder_counts: dict[str, list[str]] = {}
+    info_by_wallet: dict[str, dict[str, Any]] = {}
+
+    with ThreadPoolExecutor(max_workers=min(5, max(1, len(targets)))) as pool:
+        for w, info in pool.map(_fetch_one, targets):
+            info_by_wallet[w] = info
+            fdr = info.get("funded_by")
+            if fdr:
+                funder_counts.setdefault(fdr, []).append(w)
+
+    shared_funders = [
+        {"funder_wallet": fdr, "funded_holder_count": len(ws), "holders": ws}
+        for fdr, ws in funder_counts.items()
+        if len(ws) >= 2
+    ]
+    shared_set = {item["funder_wallet"] for item in shared_funders}
+    fresh_cnt = 0
+
+    for h in holders:
+        w = str(h.get("owner_wallet") or h.get("address") or "")
+        inf = info_by_wallet.get(w)
+        if not inf:
+            continue
+        h["funded_by"] = inf.get("funded_by")
+        h["is_fresh_wallet"] = bool(inf.get("is_fresh_wallet"))
+        h["recent_window_age_hours"] = inf.get("recent_window_age_hours")
+        if h["is_fresh_wallet"]:
+            fresh_cnt += 1
+        if inf.get("funded_by") in shared_set:
+            h["shared_funder_cluster"] = True
+            h["entity_label"] = "Shared-Funder Bundle Wallet"
+        elif h["is_fresh_wallet"] and not h.get("is_lp_or_program"):
+            h["entity_label"] = "Fresh Wallet (<48h)"
+
+    return {
+        "enriched": True,
+        "shared_funder_detected": bool(shared_funders),
+        "shared_funders": shared_funders,
+        "fresh_whale_count": fresh_cnt,
+    }
+
 
 # ---------------- Standard x402 Protocol Helpers ----------------
 
@@ -395,7 +710,7 @@ def build_x402_challenge(
     lamports = max(10_000, int(round((float(price_usdc) / safe_sol_price) * 1_000_000_000)))
     err_msg = error_message or (
         f"Payment Required: Send {float(price_usdc):.2f} USDC or ~{amount_sol:.4f} native SOL "
-        "on Solana via x402, or provide an AlphaGate API Key."
+        "on Solana via x402 (PayAI gasless facilitator supported), or provide an AlphaGate API Key."
     )
     shared_plans = {
         "creditPack": {
@@ -412,22 +727,33 @@ def build_x402_challenge(
             "endpoint": f"{settings.public_base_url}/api/keys/purchase",
         },
     }
+    resource_url = f"{settings.public_base_url}{resource_path}"
+    fee_payer = settings.effective_x402_fee_payer
     return {
-        "x402Version": 1,
+        "x402Version": 2,
         "error": err_msg,
         "lang": lang,
+        "resource": {
+            "url": resource_url,
+            "description": description,
+            "mimeType": "application/json",
+        },
         "accepts": [
             {
                 "scheme": "exact",
-                "network": settings.x402_network,
+                "network": settings.x402_caip2_network,
+                "amount": str(raw_amount),
                 "maxAmountRequired": str(raw_amount),
-                "resource": f"{settings.public_base_url}{resource_path}",
+                "resource": resource_url,
                 "description": description,
                 "mimeType": "application/json",
                 "payTo": settings.effective_merchant_wallet,
                 "maxTimeoutSeconds": 120,
                 "asset": settings.usdc_mint,
                 "extra": {
+                    "feePayer": fee_payer,
+                    "facilitatorUrl": settings.x402_facilitator_url,
+                    "name": "USD Coin",
                     "symbol": "USDC",
                     "decimals": 6,
                     "priceUsdc": round(float(price_usdc), 4),
@@ -439,9 +765,10 @@ def build_x402_challenge(
             },
             {
                 "scheme": "exact",
-                "network": settings.x402_network,
+                "network": settings.x402_caip2_network,
+                "amount": str(lamports),
                 "maxAmountRequired": str(lamports),
-                "resource": f"{settings.public_base_url}{resource_path}",
+                "resource": resource_url,
                 "description": f"{description} (Direct Native SOL)",
                 "mimeType": "application/json",
                 "payTo": settings.effective_merchant_wallet,
@@ -456,7 +783,134 @@ def build_x402_challenge(
                     "liveWalletConfigured": settings.live_wallet_configured,
                 },
             },
+            {
+                "scheme": "exact",
+                "network": settings.x402_network,
+                "amount": str(raw_amount),
+                "maxAmountRequired": str(raw_amount),
+                "resource": resource_url,
+                "description": f"{description} (x402 v1)",
+                "mimeType": "application/json",
+                "payTo": settings.effective_merchant_wallet,
+                "maxTimeoutSeconds": 120,
+                "asset": settings.usdc_mint,
+                "extra": {
+                    "feePayer": fee_payer,
+                    "symbol": "USDC",
+                    "decimals": 6,
+                },
+            },
         ],
+    }
+
+
+def encode_x402_header_b64(payload: dict[str, Any]) -> str:
+    """Encode an x402 V2 PAYMENT-REQUIRED or PAYMENT-RESPONSE JSON object as compact Base64."""
+    raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return base64.b64encode(raw).decode("ascii")
+
+
+def extract_x402_facilitator_payload(headers: dict[str, str]) -> dict[str, Any] | None:
+    """Extract a client-signed x402 V2 (`PAYMENT-SIGNATURE`) or V1 (`X-PAYMENT`) gasless tx payload."""
+    lower_h = {k.lower(): v.strip() for k, v in headers.items() if v}
+    for hdr_name in ("payment-signature", "x-payment"):
+        raw_hdr = lower_h.get(hdr_name)
+        if not raw_hdr:
+            continue
+        try:
+            padded = raw_hdr + "=" * ((4 - len(raw_hdr) % 4) % 4)
+            decoded = base64.b64decode(padded).decode("utf-8")
+            parsed = json.loads(decoded)
+            if isinstance(parsed, dict):
+                inner = parsed.get("payload")
+                if isinstance(inner, dict) and inner.get("transaction"):
+                    return parsed
+        except Exception:
+            continue
+    return None
+
+
+def settle_via_x402_facilitator(
+    settings: Settings,
+    payment_payload: dict[str, Any],
+    price_usdc: float,
+    resource_path: str,
+    description: str,
+    facilitator_post_fn: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Verify and gaslessly settle a client-signed Solana x402 payload via PayAI Facilitator."""
+    raw_amount = str(int(round(float(price_usdc) * 1_000_000)))
+    ver_num = int(payment_payload.get("x402Version") or 2)
+    net = str(
+        payment_payload.get("network")
+        or (settings.x402_network if ver_num == 1 else settings.x402_caip2_network)
+    )
+    requirements: dict[str, Any] = {
+        "scheme": "exact",
+        "network": net,
+        "amount": raw_amount,
+        "maxAmountRequired": raw_amount,
+        "resource": f"{settings.public_base_url}{resource_path}",
+        "description": description,
+        "mimeType": "application/json",
+        "payTo": settings.effective_merchant_wallet,
+        "maxTimeoutSeconds": 120,
+        "asset": settings.usdc_mint,
+        "extra": {"feePayer": settings.effective_x402_fee_payer},
+    }
+    req_body = {
+        "x402Version": ver_num,
+        "paymentPayload": payment_payload,
+        "paymentRequirements": requirements,
+    }
+    fac_base = (settings.x402_facilitator_url or "https://facilitator.payai.network").rstrip("/")
+    ctx = _ssl_context()
+
+    def _post_fac(endpoint: str, body: dict[str, Any]) -> dict[str, Any]:
+        if facilitator_post_fn is not None:
+            return facilitator_post_fn(endpoint, body)
+        req = urllib.request.Request(
+            f"{fac_base}{endpoint}",
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json", "User-Agent": "AlphaGate/1.0"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=15, context=ctx) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    try:
+        v_res = _post_fac("/verify", req_body)
+    except Exception as exc:
+        return {"verified": False, "reason": f"x402 facilitator verify failed: {exc}"}
+
+    if not v_res.get("isValid"):
+        reason = v_res.get("invalidMessage") or v_res.get("invalidReason") or "Invalid x402 payment payload"
+        return {"verified": False, "reason": str(reason)}
+
+    try:
+        s_res = _post_fac("/settle", req_body)
+    except Exception as exc:
+        return {"verified": False, "reason": f"x402 facilitator settle failed: {exc}"}
+
+    tx_sig = str(s_res.get("transaction") or s_res.get("txHash") or "").strip()
+    if not s_res.get("success") or not tx_sig:
+        reason = s_res.get("errorMessage") or s_res.get("errorReason") or "Facilitator settlement rejected"
+        return {"verified": False, "reason": str(reason)}
+
+    return {
+        "verified": True,
+        "signature": tx_sig,
+        "payer": str(s_res.get("payer") or v_res.get("payer") or "x402_agent"),
+        "network": str(s_res.get("network") or net),
+        "currency": "USDC",
+        "amount_usdc": round(float(price_usdc), 6),
+        "amount_sol": 0.0,
+        "settlement_response": {
+            "success": True,
+            "transaction": tx_sig,
+            "network": str(s_res.get("network") or net),
+            "payer": str(s_res.get("payer") or v_res.get("payer") or ""),
+        },
     }
 
 

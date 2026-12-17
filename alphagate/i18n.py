@@ -115,6 +115,8 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
             "onchain_unverified": "On-chain mint/freeze authority could not be verified right now (RPC unavailable) — treat as UNKNOWN, not safe.",
             "whales_unverified": "Top-10 holder concentration could not be verified right now.",
             "market_data_unverified": "Live pool liquidity data unavailable — TVL, volume and exit slippage are NOT verified.",
+            "burner_cluster_suspected": "Multiple Top-10 non-LP holders carry near-zero SOL (<0.08 SOL) — suspected split burner/insider cluster.",
+            "shared_funder_cluster": "Multiple top holders share the same SOL funding wallet (coordinated insider bundle).",
         },
         "strategies": {
             "SMART_WALLET": "Polymarket Sharp Whale Consensus",
@@ -162,6 +164,8 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
             "onchain_unverified": "暫時無法驗證鏈上增發／凍結權限（RPC 無回應），請視為「未知」，並不代表安全。",
             "whales_unverified": "暫時無法驗證前十大持倉集中度。",
             "market_data_unverified": "暫時無法取得即時流動池數據，TVL、成交量及賣出滑點均未經驗證。",
+            "burner_cluster_suspected": "前十大真實持倉發現多個極低 SOL (<0.08 SOL) 分倉錢包 — 疑似莊家老鼠倉群組。",
+            "shared_funder_cluster": "多個前排持倉錢包由同一母錢包打款（同源老鼠倉 Bundle）。",
         },
         "strategies": {
             "SMART_WALLET": "Polymarket 聰明錢巨鯨共識",
@@ -209,6 +213,8 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
             "onchain_unverified": "暂时无法验证链上增发／冻结权限（RPC 无响应），请视为“未知”，并不代表安全。",
             "whales_unverified": "暂时无法验证前十大持仓集中度。",
             "market_data_unverified": "暂时无法获取实时流动池数据，TVL、成交量及卖出滑点均未经验证。",
+            "burner_cluster_suspected": "前十大真实持仓发现多个极低 SOL (<0.08 SOL) 分仓钱包 — 疑似庄家老鼠仓群组。",
+            "shared_funder_cluster": "多个前排持仓钱包由同一母钱包打款（同源老鼠仓 Bundle）。",
         },
         "strategies": {
             "SMART_WALLET": "Polymarket 聪明钱巨鲸共识",
@@ -256,6 +262,8 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
             "onchain_unverified": "Chưa thể xác minh quyền mint/freeze on-chain (RPC không phản hồi) — coi là CHƯA RÕ, không phải an toàn.",
             "whales_unverified": "Chưa thể xác minh mức độ tập trung của Top-10 holder.",
             "market_data_unverified": "Không có dữ liệu thanh khoản pool trực tiếp — TVL, khối lượng và trượt giá chưa được xác minh.",
+            "burner_cluster_suspected": "Nhiều ví Top-10 (ngoài LP) có số dư SOL cực thấp (<0.08 SOL) — nghi ngờ cụm ví phụ chia nhỏ của đội lái.",
+            "shared_funder_cluster": "Nhiều ví lớn nhận SOL từ cùng một ví nguồn (cụm ví nội bộ / bundle).",
         },
         "strategies": {
             "SMART_WALLET": "Đồng Thuận Cá Voi Polymarket",
@@ -303,6 +311,8 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
             "onchain_unverified": "온체인 민트/동결 권한을 지금 확인할 수 없습니다(RPC 무응답) — 안전이 아닌 '알 수 없음'으로 간주하세요.",
             "whales_unverified": "상위 10개 보유자 집중도를 지금 확인할 수 없습니다.",
             "market_data_unverified": "실시간 풀 유동성 데이터를 가져올 수 없어 TVL·거래량·매도 슬리피지가 검증되지 않았습니다.",
+            "burner_cluster_suspected": "상위 10개 비-LP 지갑 중 다수가 극소량 SOL(<0.08 SOL)만 보유 — 세력 분산 지갑(내부자 클러스터) 의심.",
+            "shared_funder_cluster": "다수의 상위 보유 지갑이 동일한 모지갑에서 SOL을 송금받음(동일 자금원 번들).",
         },
         "strategies": {
             "SMART_WALLET": "Polymarket 스마트머니 고래 컨센서스",
@@ -350,6 +360,8 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
             "onchain_unverified": "No se pudo verificar la autoridad de mint/freeze on-chain (RPC no disponible): trátelo como DESCONOCIDO, no como seguro.",
             "whales_unverified": "No se pudo verificar la concentración del Top-10 de holders.",
             "market_data_unverified": "Sin datos en vivo del pool: TVL, volumen y slippage de salida NO verificados.",
+            "burner_cluster_suspected": "Varias billeteras Top-10 (no LP) tienen casi cero SOL (<0.08 SOL): posible clúster de insiders.",
+            "shared_funder_cluster": "Varias billeteras principales comparten la misma billetera financiadora de SOL (bundle coordinado).",
         },
         "strategies": {
             "SMART_WALLET": "Consenso de Ballenas Polymarket",
@@ -397,6 +409,8 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
             "onchain_unverified": "Não foi possível verificar a autoridade de mint/freeze on-chain (RPC indisponível) — trate como DESCONHECIDO, não como seguro.",
             "whales_unverified": "Não foi possível verificar a concentração dos Top-10 holders.",
             "market_data_unverified": "Dados ao vivo do pool indisponíveis — TVL, volume e slippage de saída NÃO verificados.",
+            "burner_cluster_suspected": "Várias carteiras Top-10 (fora de LP) têm quase zero SOL (<0.08 SOL) — suspeita de cluster insider.",
+            "shared_funder_cluster": "Várias carteiras principais compartilham a mesma carteira financiadora de SOL (bundle coordenado).",
         },
         "strategies": {
             "SMART_WALLET": "Consenso de Baleias Polymarket",
@@ -444,6 +458,8 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
             "onchain_unverified": "Не удалось проверить права mint/freeze в блокчейне (RPC недоступен) — считайте статус НЕИЗВЕСТНЫМ, а не безопасным.",
             "whales_unverified": "Не удалось проверить концентрацию Топ-10 держателей.",
             "market_data_unverified": "Нет живых данных пула — TVL, объём и проскальзывание при выходе НЕ проверены.",
+            "burner_cluster_suspected": "Несколько кошельков из Топ-10 (вне LP) имеют почти нулевой баланс SOL (<0.08 SOL) — подозрение на инсайдерский кластер.",
+            "shared_funder_cluster": "Несколько крупных держателей получили SOL с одного и того же кошелька-источника (связанный бандл).",
         },
         "strategies": {
             "SMART_WALLET": "Консенсус Китов Polymarket",

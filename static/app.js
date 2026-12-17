@@ -170,7 +170,10 @@
     const freezeStatus = !dq.mint_verified ? unvLbl : (data.freeze_authority ? (uiStrings?.status_active || "⚠️ Active") : (uiStrings?.status_revoked || "✅ Revoked"));
     const washStatus = !dq.market_verified ? unvLbl : (data.wash_trade_flag ? (uiStrings?.status_warn || "⚠️ Suspicious") : (uiStrings?.status_clean || "✅ Clean"));
     const slipTxt = data.est_exit_slippage_bps == null ? unvLbl : `${(Number(data.est_exit_slippage_bps) / 100).toFixed(2)}%`;
-    const whalesTxt = data.top10_whales_pct == null ? (dq.whales_verified ? "N/A" : unvLbl) : `${data.top10_whales_pct}%`;
+    const lpLockedPct = Number(data.lp_locked_pct || 0);
+    const whalesTxt = data.top10_whales_pct == null
+      ? (dq.whales_verified ? "N/A" : unvLbl)
+      : (lpLockedPct >= 1 ? `${data.top10_whales_pct}% (excl. ${lpLockedPct.toFixed(0)}% LP)` : `${data.top10_whales_pct}%`);
     const programTxt = dq.mint_verified ? (data.token_program || "spl-token") : unvLbl;
     const priceTxt = dq.market_verified ? fmtPrice(data.price_usd) : esc(unvLbl);
     const tvlTxt = dq.market_verified ? fmtUsd(data.tvl_usd) : esc(unvLbl);
@@ -195,20 +198,20 @@
     const defaultCur = String(data.symbol || "").toUpperCase() === "SOL" ? "USDC" : "SOL";
     const defaultSlip = Number(data.tvl_usd || 0) < 200000 ? 250 : 100;
 
-    const unlockUsdc = Number(data.unlock_x402_price_usdc || 0.15).toFixed(2);
-    const unlockSol = Number(data.unlock_x402_price_sol || 0.0008).toFixed(4);
+    const unlockUsdc = Number(data.unlock_x402_price_usdc || 0.02).toFixed(2);
+    const unlockSol = Number(data.unlock_x402_price_sol || 0.0004).toFixed(4);
     const dossierTitle = copyByLang({
-      "zh-TW": "🔒 Top-10 持倉帳戶明細 & 四級賣出報價表",
-      "zh-CN": "🔒 Top-10 持仓账户明细 & 四级卖出报价表",
-      ko: "🔒 Top-10 보유 계정 & 4단계 매도 견적표",
-      vi: "🔒 Top-10 tài khoản nắm giữ & Bảng báo giá bán 4 mức",
-      en: "🔒 Top-10 Holder Accounts & 4-Tier Sell Quote Ladder",
+      "zh-TW": "🔒 Helius 莊家老鼠倉溯源 & 四級賣出實測表",
+      "zh-CN": "🔒 Helius 庄家老鼠仓溯源 & 四级卖出实测表",
+      ko: "🔒 Helius 세력/번들 지갑 추적 & 4단계 매도 견적표",
+      vi: "🔒 Truy vết ví đội lái Helius & Bảng báo giá bán 4 mức",
+      en: "🔒 Helius Insider Bundle Forensics & 4-Tier Exit Ladder",
     });
     const dossierSub = copyByLang({
-      "zh-TW": "頭十大持倉帳戶（連 Solscan 可追查持有人，可能包括 LP 池／交易所）＋ 用 Jupiter 實時報價計算 $500 / $2K / $5K / $10K 賣出淨得金額（報價失敗會標示「估算」）。",
-      "zh-CN": "前十大持仓账户（附 Solscan 链接可追查持有人，可能包括 LP 池／交易所）＋ 用 Jupiter 实时报价计算 $500 / $2K / $5K / $10K 卖出净得金额（报价失败会标示“估算”）。",
-      ko: "상위 10개 보유 토큰 계정(Solscan 링크, LP/거래소 포함 가능) + Jupiter 실시간 견적 기반 $500~$10K 매도 수령액(견적 실패 시 '추정' 표시).",
-      en: "Top-10 holder token accounts (Solscan links; may include LP pools / exchanges) + $500 / $2K / $5K / $10K sell proceeds from live Jupiter quotes (marked 'estimate' if a quote fails).",
+      "zh-TW": "自動剔除 LP 流動池，用 Helius 追查前十大真實持倉嘅 SOL 餘額、新錢包 (<48h) 同埋母錢包同源老鼠倉 Bundle ＋ Jupiter 實時 $500–$10K 賣出淨額。",
+      "zh-CN": "自动剔除 LP 流动池，用 Helius 追查前十大真实持仓的 SOL 余额、新钱包 (<48h) 与母钱包同源老鼠仓 Bundle ＋ Jupiter 实时 $500–$10K 卖出净额。",
+      ko: "LP 풀 자동 분리 + Helius 기반 상위 보유자 SOL 잔액·신규 지갑(<48h)·동일 모지갑 번들 추적 + Jupiter 실시간 $500~$10K 매도 수령액.",
+      en: "Separates AMM LP vaults from real EOA whales, traces SOL dust burners, fresh (<48h) wallets & shared-funder insider bundles via Helius + live Jupiter $500–$10K sell quotes.",
     });
     const unlockSolBtnLbl = copyByLang({
       "zh-TW": `👻 一鍵解鎖 (~${unlockSol} SOL · $${unlockUsdc})`,
@@ -381,19 +384,30 @@
       dBox.classList.add("unlocked");
       const whales = Array.isArray(dos.top10_whales) ? dos.top10_whales : [];
       const ladder = Array.isArray(dos.exit_slippage_ladder) ? dos.exit_slippage_ladder : [];
+      const foren = dos.insider_forensics || {};
+      const bundleBanner = foren.shared_funder_detected
+        ? `<div class="sub-card" style="border-color:rgba(239,68,68,0.6);margin:8px 0;padding:10px 12px;font-size:0.8rem;color:#fecaca">🚨 <strong>Shared-Funder Insider Bundle Detected:</strong> ${(foren.shared_funders || []).map((sf) => `${esc(sf.funded_holder_count)} top wallets funded by <code>${esc(String(sf.funder_wallet || "").slice(0, 6))}...${esc(String(sf.funder_wallet || "").slice(-4))}</code>`).join(" · ")}</div>`
+        : "";
       const whaleRows = whales.length
         ? `
           <table style="margin-top:10px">
-            <thead><tr><th>#</th><th>Holder Account</th><th>Balance</th><th>% Supply</th></tr></thead>
+            <thead><tr><th>#</th><th>Entity / Tag</th><th>Owner / Account</th><th>SOL / Funder</th><th>% Supply</th></tr></thead>
             <tbody>
-              ${whales.map((w) => `
+              ${whales.map((w) => {
+                const dispAddr = String(w.owner_wallet || w.address || "");
+                const tagCls = w.is_lp_or_program ? "lp" : (w.shared_funder_cluster ? "bundle" : (w.is_low_sol_burner ? "burner" : (w.is_fresh_wallet ? "fresh" : "")));
+                const tagLbl = w.entity_label || (w.is_lp_or_program ? "LP / Vault" : "EOA Wallet");
+                const solInfo = w.owner_sol_balance != null ? `${Number(w.owner_sol_balance).toFixed(2)} SOL` : "--";
+                const funderInfo = w.funded_by ? ` ← ${String(w.funded_by).slice(0, 4)}..${String(w.funded_by).slice(-3)}` : "";
+                return `
                 <tr>
                   <td>#${esc(w.rank)}</td>
-                  <td><a href="${esc(w.solscan_url)}" target="_blank" rel="noopener"><code>${esc(String(w.address || "").slice(0, 6))}...${esc(String(w.address || "").slice(-4))}</code> ↗</a></td>
-                  <td>${Number(w.ui_amount || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}</td>
+                  <td><span class="role-tag ${tagCls}">${esc(tagLbl)}</span></td>
+                  <td><a href="${esc(w.solscan_url)}" target="_blank" rel="noopener"><code>${esc(dispAddr.slice(0, 5))}...${esc(dispAddr.slice(-4))}</code> ↗</a></td>
+                  <td style="font-size:0.78rem">${esc(solInfo)}${esc(funderInfo)}</td>
                   <td><strong>${w.pct_of_supply != null ? esc(w.pct_of_supply) + "%" : "N/A"}</strong></td>
-                </tr>
-              `).join("")}
+                </tr>`;
+              }).join("")}
             </tbody>
           </table>
         `
@@ -416,11 +430,12 @@
 
       dBox.innerHTML = `
         <div class="dossier-head">
-          <h4>🔓 ${esc(data.symbol)} Whale &amp; Exit Impact Dossier</h4>
+          <h4>🔓 ${esc(data.symbol)} Helius Insider &amp; Exit Dossier</h4>
           <span class="chip allow">✅ Unlocked</span>
         </div>
-        <div class="muted" style="font-size:0.82rem">Top-1: <strong>${dos.top1_whale_pct != null ? esc(dos.top1_whale_pct) + "%" : "N/A"}</strong> · Top-3: <strong>${dos.top3_whales_pct != null ? esc(dos.top3_whales_pct) + "%" : "N/A"}</strong> · Top-10: <strong>${dos.top10_whales_pct != null ? esc(dos.top10_whales_pct) + "%" : "N/A"}</strong></div>
+        <div class="muted" style="font-size:0.82rem">Non-LP Top-1: <strong>${dos.top1_whale_pct != null ? esc(dos.top1_whale_pct) + "%" : "N/A"}</strong> · Top-3: <strong>${dos.top3_whales_pct != null ? esc(dos.top3_whales_pct) + "%" : "N/A"}</strong> · Non-LP Top-10: <strong>${dos.top10_whales_pct != null ? esc(dos.top10_whales_pct) + "%" : "N/A"}</strong></div>
         <div class="muted" style="font-size:0.74rem;margin-top:4px">${esc(dos.holder_accounts_note || "")}</div>
+        ${bundleBanner}
         ${ladderHtml}
         ${whaleRows}
       `;
@@ -593,11 +608,11 @@
         <div id="swap-live-preview" class="swap-est-box">⏳ Calculating live Jupiter route...</div>
         <button class="btn ${isBuy ? "primary" : "warn-btn"} full" id="btn-direct-swap" type="button">${esc(actionBtnLbl)}</button>
         <div id="swap-status-box" class="muted mt-12 hidden"></div>
-        <div class="muted" style="font-size:0.74rem;margin-top:8px">${esc(copyByLang({
-          "zh-TW": `Phantom 簽名畫面會顯示一筆 0.5% 平台費轉去 AlphaGate 錢包 (${String(data.fee_recipient || "").slice(0, 4)}…${String(data.fee_recipient || "").slice(-4)})，屬正常收費。NFA / DYOR。`,
-          "zh-CN": `Phantom 签名画面会显示一笔 0.5% 平台费转给 AlphaGate 钱包 (${String(data.fee_recipient || "").slice(0, 4)}…${String(data.fee_recipient || "").slice(-4)})，属正常收费。NFA / DYOR。`,
-          ko: `Phantom 서명 화면에 AlphaGate 지갑(${String(data.fee_recipient || "").slice(0, 4)}…${String(data.fee_recipient || "").slice(-4)})으로의 0.5% 수수료가 표시됩니다. NFA / DYOR.`,
-          en: `Your wallet will show a 0.5% platform fee transfer to the AlphaGate wallet (${String(data.fee_recipient || "").slice(0, 4)}…${String(data.fee_recipient || "").slice(-4)}). NFA / DYOR.`,
+        <div id="swap-fee-note" class="muted" style="font-size:0.74rem;margin-top:8px">${esc(copyByLang({
+          "zh-TW": "經 Jupiter 路由結算（含 0.5% AlphaGate 平台費，簽名前於錢包清晰顯示）。NFA / DYOR。",
+          "zh-CN": "经 Jupiter 路由结算（含 0.5% AlphaGate 平台费，签名前于钱包清晰显示）。NFA / DYOR。",
+          ko: "Jupiter 라우팅 정산 (0.5% AlphaGate 플랫폼 수수료 포함). NFA / DYOR.",
+          en: "Settled via Jupiter routing (0.5% AlphaGate platform fee shown in wallet before signing). NFA / DYOR.",
         }))}</div>
         <div class="swap-fallback-row">
           <span>${esc(copyByLang({ "zh-TW": "Jupiter 路由 · AlphaGate 收 0.5% 平台費", "zh-CN": "Jupiter 路由 · AlphaGate 收 0.5% 平台费", ko: "Jupiter 라우팅 · AlphaGate 플랫폼 수수료 0.5%", en: "Jupiter routing · 0.5% AlphaGate platform fee" }))}</span>
@@ -605,6 +620,30 @@
             ? `<span class="swap-pills"><a class="mini-pill" href="${esc(phantomDeepHref)}">👻 Phantom App</a><a class="mini-pill" href="${esc(solflareDeepHref)}">☀️ Solflare App</a></span>`
             : `<span>👻 Phantom Ready</span>`}
         </div>
+        ${!isBlocked ? (() => {
+          const pl = data.partner_links || {};
+          const gmgnHref = pl.gmgn_web_url || `https://gmgn.ai/sol/token/${encodeURIComponent(data.mint)}`;
+          const trojanHref = pl.trojan_tg_url || "https://t.me/solana_trojanbot";
+          const bullxHref = pl.bullx_web_url || `https://neo.bullx.io/terminal?chainId=1399811149&address=${encodeURIComponent(data.mint)}`;
+          const axiomHref = pl.axiom_web_url || `https://axiom.trade/t/${encodeURIComponent(data.mint)}`;
+          const pTitle = copyByLang({
+            "zh-TW": "⚡ 免連錢包？用你慣用嘅看盤終端／TG Bot 秒買：",
+            "zh-CN": "⚡ 免连钱包？用你惯用的看盘终端／TG Bot 秒买：",
+            ko: "⚡ 지갑 연결 없이 자주 쓰는 터미널/TG 봇으로 거래:",
+            en: "⚡ Prefer zero wallet-connect? Trade in your usual terminal / TG bot:",
+          });
+          return `
+            <div class="partner-trade-box">
+              <div class="partner-trade-title">${esc(pTitle)}</div>
+              <div class="partner-btn-grid">
+                <a class="partner-btn" href="${esc(gmgnHref)}" target="_blank" rel="noopener">⚡ GMGN.ai</a>
+                <a class="partner-btn" href="${esc(trojanHref)}" target="_blank" rel="noopener">🐴 Trojan Bot</a>
+                <a class="partner-btn" href="${esc(bullxHref)}" target="_blank" rel="noopener">🐂 BullX Neo</a>
+                <a class="partner-btn" href="${esc(axiomHref)}" target="_blank" rel="noopener">💠 Axiom</a>
+              </div>
+            </div>
+          `;
+        })() : ""}
       `;
 
       const renderPresets = () => {
@@ -664,6 +703,20 @@
             return;
           }
           const sw = qData.swap || {};
+          const feeNoteEl = $("swap-fee-note");
+          if (feeNoteEl) {
+            feeNoteEl.textContent = sw.fee_mode === "direct_native_sol"
+              ? copyByLang({
+                  "zh-TW": `Phantom 簽名畫面會顯示 0.5% 平台費轉去 AlphaGate (${String(data.fee_recipient || "").slice(0, 4)}…${String(data.fee_recipient || "").slice(-4)})。NFA / DYOR。`,
+                  "zh-CN": `Phantom 签名画面会显示 0.5% 平台费转给 AlphaGate (${String(data.fee_recipient || "").slice(0, 4)}…${String(data.fee_recipient || "").slice(-4)})。NFA / DYOR。`,
+                  en: `Wallet preview shows a 0.5% platform fee to AlphaGate (${String(data.fee_recipient || "").slice(0, 4)}…${String(data.fee_recipient || "").slice(-4)}). NFA / DYOR.`,
+                })
+              : copyByLang({
+                  "zh-TW": "Jupiter 官方原生 feeAccount 路由結算（含 0.5% 平台費）。NFA / DYOR。",
+                  "zh-CN": "Jupiter 官方原生 feeAccount 路由结算（含 0.5% 平台费）。NFA / DYOR。",
+                  en: "Settled natively via Jupiter official feeAccount routing (0.5% platform fee). NFA / DYOR.",
+                });
+          }
           const routeStr = (sw.route_labels || ["Jupiter"]).slice(0, 2).join(" → ");
           const estLbl = uiStrings?.est_receive_lbl || "Est. Receive";
           const estOut = Number(sw.est_output_tokens || 0);
@@ -794,6 +847,157 @@
       renderSwapSide();
     };
     renderSwapSide();
+  }
+
+  // Developer API Key & x402 Storefront Modal
+  const apiModal = $("api-storefront-modal");
+  function openApiModal() {
+    if (!apiModal) return;
+    apiModal.classList.remove("hidden");
+    try {
+      const savedKey = localStorage.getItem("ag_live_api_key");
+      if (savedKey && $("api-key-check-input") && !$("api-key-check-input").value) {
+        $("api-key-check-input").value = savedKey;
+      }
+    } catch (_e) {}
+  }
+  function closeApiModal() {
+    if (apiModal) apiModal.classList.add("hidden");
+  }
+  if ($("btn-open-api-modal")) $("btn-open-api-modal").onclick = openApiModal;
+  if ($("footer-open-api-modal")) {
+    $("footer-open-api-modal").onclick = (ev) => {
+      ev.preventDefault();
+      openApiModal();
+    };
+  }
+  if ($("btn-close-api-modal")) $("btn-close-api-modal").onclick = closeApiModal;
+  if (apiModal) {
+    apiModal.onclick = (ev) => {
+      if (ev.target === apiModal) closeApiModal();
+    };
+    apiModal.querySelectorAll("[data-buy-plan]").forEach((btn) => {
+      btn.onclick = async () => {
+        const plan = btn.dataset.buyPlan || "credit_pack";
+        const currency = btn.dataset.buyCur || "SOL";
+        const stEl = $("api-key-purchase-status");
+        if (!stEl) return;
+        stEl.classList.remove("hidden");
+        if (!getPhantom()) {
+          window.location.href = buildPhantomDeepLink(activeTokenMint || "", `api=1`);
+          return;
+        }
+        try {
+          stEl.textContent = "👻 Connecting Phantom wallet...";
+          const conn = await connectPhantom();
+          if (!conn) return;
+          stEl.textContent = `⚡ Building ${plan} (${currency}) checkout transaction...`;
+          const bRes = await fetch("/api/pay/build-tx", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ plan, currency, payer: conn.pubkey, lang: currentLang }),
+          });
+          const bData = await bRes.json();
+          if (!bRes.ok || !bData.transaction) {
+            stEl.textContent = `⚠️ ${bData.error || "Could not build checkout tx (try Pay SOL instead)."}`;
+            return;
+          }
+          stEl.textContent = "👻 Please approve in Phantom...";
+          const txObj = await deserializeAnySolanaTx(bData.transaction);
+          const signed = await conn.provider.signAndSendTransaction(txObj);
+          const txSig = signed?.signature || "";
+          if (!txSig) {
+            stEl.textContent = "⚠️ Wallet did not return a signature.";
+            return;
+          }
+          for (let attempt = 1; attempt <= 14; attempt++) {
+            stEl.textContent = `⏳ Confirming payment & issuing API Key (${attempt}/14)...`;
+            await new Promise((r) => setTimeout(r, 1700));
+            const pRes = await fetch("/api/keys/purchase", {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "X-Payment-Claim": bData.claim_token || "" },
+              body: JSON.stringify({ plan, tx_signature: txSig, claim_token: bData.claim_token || "", lang: currentLang }),
+            });
+            if (pRes.ok) {
+              const pData = await pRes.json();
+              const issuedKey = pData.api_key || "";
+              try { if (issuedKey) localStorage.setItem("ag_live_api_key", issuedKey); } catch (_e) {}
+              if ($("api-key-check-input") && issuedKey) $("api-key-check-input").value = issuedKey;
+              stEl.innerHTML = `✅ <strong>API Key Issued (${esc(pData.credits_remaining || pData.credits)} credits):</strong><br/><code>${esc(issuedKey)}</code><br/><span class="muted">Saved to browser storage — copy &amp; store safely!</span>`;
+              return;
+            }
+          }
+          stEl.innerHTML = `⏳ Payment sent (<code>${esc(txSig)}</code>) — wait 5s and contact support if key does not appear.`;
+        } catch (err) {
+          stEl.textContent = `Phantom: ${err?.message || err}`;
+        }
+      };
+    });
+  }
+
+  if ($("btn-check-api-key")) {
+    $("btn-check-api-key").onclick = async () => {
+      const k = ($("api-key-check-input")?.value || "").trim();
+      const out = $("api-key-check-result");
+      if (!out) return;
+      out.classList.remove("hidden");
+      if (!k) {
+        out.textContent = "Please paste an ag_live_... API key.";
+        return;
+      }
+      const r = await fetch(`/api/keys/status?api_key=${encodeURIComponent(k)}`);
+      const j = await r.json();
+      if (!r.ok) {
+        out.textContent = `⚠️ ${j.error || "Key not found"}`;
+        return;
+      }
+      out.innerHTML = `✅ Plan: <strong>${esc(j.plan)}</strong> · Remaining Credits: <strong>${esc(j.credits_remaining)}</strong>${j.expires_at ? ` · Expires: ${esc(new Date(j.expires_at * 1000).toLocaleDateString())}` : " · Never expires"}`;
+    };
+  }
+
+  if ($("btn-init-wsol-ata")) {
+    $("btn-init-wsol-ata").onclick = async () => {
+      const st = $("wsol-ata-status");
+      if (!st) return;
+      st.classList.remove("hidden");
+      if (!getPhantom()) {
+        window.location.href = buildPhantomDeepLink("", "setup_wsol=1");
+        return;
+      }
+      try {
+        st.textContent = "👻 Connecting Phantom...";
+        const conn = await connectPhantom();
+        if (!conn) return;
+        st.textContent = "⏳ Checking merchant WSOL feeAccount on Solana...";
+        const r = await fetch("/api/pay/build-wsol-ata-tx", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ payer: conn.pubkey }),
+        });
+        const j = await r.json();
+        if (!r.ok) {
+          st.textContent = `⚠️ ${j.error || "Failed"}`;
+          return;
+        }
+        if (j.already_initialized) {
+          st.innerHTML = `✅ Merchant WSOL feeAccount is ALREADY active on-chain: <code>${esc(j.wsol_ata)}</code>! All SOL swaps use native Jupiter feeAccount.`;
+          return;
+        }
+        st.textContent = `👻 Approve 1-time WSOL ATA creation (~0.00204 SOL refundable rent) for ${j.wsol_ata.slice(0, 8)}...`;
+        const txObj = await deserializeAnySolanaTx(j.transaction);
+        const signed = await conn.provider.signAndSendTransaction(txObj);
+        st.innerHTML = `✅ <strong>Merchant WSOL ATA initialized!</strong> (<code>${esc(j.wsol_ata)}</code>) · <a href="https://solscan.io/tx/${encodeURIComponent(signed?.signature || "")}" target="_blank" rel="noopener">Solscan ↗</a>`;
+      } catch (err) {
+        st.textContent = `Phantom: ${err?.message || err}`;
+      }
+    };
+  }
+
+  if (params.get("api") === "1" || params.get("setup_wsol") === "1") {
+    openApiModal();
+    if (params.get("setup_wsol") === "1" && $("wsol-setup-details")) {
+      $("wsol-setup-details").open = true;
+    }
   }
 
   // Event listeners

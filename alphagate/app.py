@@ -25,8 +25,12 @@ from .social_autopost import SocialAutoPoster
 from .solana_pay import (
     SolanaRPCClient,
     b58decode,
+    build_unsigned_create_ata_tx,
     build_unsigned_sol_checkout_tx,
     build_unsigned_usdc_checkout_tx,
+    build_x402_challenge,
+    derive_associated_token_address,
+    encode_x402_header_b64,
     extract_api_key,
     hash_claim_token,
     is_valid_solana_address,
@@ -49,6 +53,7 @@ class AlphaGateApp:
         notifier: OwnerTelegramNotifier | None = None,
         public_tg_bot: PublicTelegramCheckBot | None = None,
         social_autopost: SocialAutoPoster | None = None,
+        facilitator_post_fn: Any = None,
     ) -> None:
         self.settings = settings
         self.store = store or AlphaGateStore(settings.database_path)
@@ -56,7 +61,13 @@ class AlphaGateApp:
         self.engines = engines or AlphaGateEngines(settings, self.store, rpc_client=self.rpc)
         self.polyquant = polyquant or PolyQuantBridge(settings)
         self.notifier = notifier or OwnerTelegramNotifier(settings)
-        self.public_tg_bot = public_tg_bot or PublicTelegramCheckBot(settings, self.engines, notifier=self.notifier)
+        self.facilitator_post_fn = facilitator_post_fn
+        self.public_tg_bot = public_tg_bot or PublicTelegramCheckBot(
+            settings,
+            self.engines,
+            notifier=self.notifier,
+            store=self.store,
+        )
         self.social_autopost = social_autopost or SocialAutoPoster(
             settings,
             self.store,
@@ -101,7 +112,10 @@ def make_handler(app: AlphaGateApp):
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Expose-Headers", "X-Payment-Required, X-Action-Version, X-Blockchain-Ids")
+            self.send_header(
+                "Access-Control-Expose-Headers",
+                "X-Payment-Required, PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-PAYMENT-RESPONSE, X-Action-Version, X-Blockchain-Ids",
+            )
             self.send_header("Cache-Control", "no-store")
             if extra_headers:
                 for k, v in extra_headers.items():
@@ -131,9 +145,12 @@ def make_handler(app: AlphaGateApp):
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header(
                 "Access-Control-Allow-Headers",
-                "Content-Type, Authorization, X-API-Key, X-PAYMENT, X-Payment-Signature, X-AlphaGate-Lang, X-Action-Version, X-Blockchain-Ids",
+                "Content-Type, Authorization, X-API-Key, X-PAYMENT, PAYMENT-SIGNATURE, X-Payment-Signature, X-Payment-Claim, X-AlphaGate-Lang, X-Action-Version, X-Blockchain-Ids",
             )
-            self.send_header("Access-Control-Expose-Headers", "X-Payment-Required, X-Action-Version, X-Blockchain-Ids")
+            self.send_header(
+                "Access-Control-Expose-Headers",
+                "X-Payment-Required, PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-PAYMENT-RESPONSE, X-Action-Version, X-Blockchain-Ids",
+            )
             self.end_headers()
 
         def _resolve_req_lang(self, qs: dict[str, list[str]], path_lang: str | None = None) -> str:
@@ -227,21 +244,36 @@ def make_handler(app: AlphaGateApp):
             # Standard x402 Bazaar & MCP Discovery Manifests
             if path in ("/.well-known/x402.json", "/.well-known/x402", "/discovery/resources"):
                 s = app.settings
+                sol_px = app.engines.get_sol_price_usd()
+                dos_chal = build_x402_challenge(
+                    s, "/api/pro/dossier", s.x402_price_dossier_usdc,
+                    "Full Solana Token-2022, LP-vs-EOA whale & Helius insider bundle forensics dossier",
+                    sol_price_usd=sol_px,
+                )
+                clmm_chal = build_x402_challenge(
+                    s, "/api/pro/clmm-range", s.x402_price_alpha_usdc,
+                    "7-width CLMM optimal LP range & 7d survival frontier",
+                    sol_price_usd=sol_px,
+                )
                 self._send_json(
                     200,
                     {
-                        "x402Version": 1,
+                        "x402Version": 2,
                         "service": "AlphaGate",
-                        "description": "8-Language Solana Token-2022 Risk Guard, 24/7 RWA Parity, CLMM Optimizer & PolyQuant Whale Signals",
-                        "network": s.x402_network,
+                        "description": "8-Language Solana Token-2022 Risk Guard, Helius Insider Bundle Forensics, 24/7 RWA Parity & CLMM Optimizer",
+                        "network": s.x402_caip2_network,
+                        "legacyNetwork": s.x402_network,
+                        "facilitatorUrl": s.x402_facilitator_url,
+                        "feePayer": s.effective_x402_fee_payer,
                         "asset": s.usdc_mint,
                         "acceptedAssets": [s.usdc_mint, SOL_MINT],
                         "payTo": s.effective_merchant_wallet,
                         "languages": list(SUPPORTED_LANGS),
                         "endpoints": [
-                            {"path": "/api/pro/dossier", "method": "GET", "priceUsdc": s.x402_price_dossier_usdc, "description": "Full Token-2022, whale & Kyle's Lambda exit audit"},
-                            {"path": "/api/pro/clmm-range", "method": "GET", "priceUsdc": s.x402_price_alpha_usdc, "description": "7-width CLMM optimal LP range & 7d survival frontier"},
+                            {"path": "/api/pro/dossier", "method": "GET", "priceUsdc": s.x402_price_dossier_usdc, "description": "Full Token-2022, LP-vs-EOA whale, Helius funder bundle & 4-tier Jupiter exit audit", "accepts": dos_chal["accepts"]},
+                            {"path": "/api/pro/clmm-range", "method": "GET", "priceUsdc": s.x402_price_alpha_usdc, "description": "7-width CLMM optimal LP range & 7d survival frontier", "accepts": clmm_chal["accepts"]},
                         ],
+                        "resources": [dos_chal, clmm_chal],
                         "mcpEndpoint": f"{s.public_base_url}/mcp",
                     },
                 )
@@ -330,7 +362,14 @@ def make_handler(app: AlphaGateApp):
                         "cluster": s.solana_cluster,
                         "live_wallet_configured": s.live_wallet_configured,
                         "merchant_wallet": s.effective_merchant_wallet,
+                        "merchant_wsol_ata": (
+                            derive_associated_token_address(s.effective_merchant_wallet, SOL_MINT)
+                            if is_valid_solana_address(s.effective_merchant_wallet)
+                            else ""
+                        ),
                         "jupiter_fee_bps": s.jupiter_fee_bps,
+                        "x402_caip2_network": s.x402_caip2_network,
+                        "x402_facilitator_url": s.x402_facilitator_url,
                         "supported_langs": list(SUPPORTED_LANGS),
                         "public_tg_bot_enabled": app.public_tg_bot.enabled,
                         "social_autopost_enabled": app.social_autopost.enabled,
@@ -541,9 +580,10 @@ def make_handler(app: AlphaGateApp):
                     price_usdc=app.settings.x402_price_dossier_usdc,
                     credit_cost=1,
                     endpoint="/api/pro/dossier",
-                    description="Full Solana Token-2022, whale & Kyle's Lambda risk dossier",
+                    description="Full Solana Token-2022, LP-vs-EOA whale & Helius insider bundle risk dossier",
                     lang=lang,
                     sol_price_usd=app.engines.get_sol_price_usd(),
+                    facilitator_post_fn=app.facilitator_post_fn,
                 )
                 if not ok:
                     app.notifier.notify_checkout_intent(
@@ -553,9 +593,16 @@ def make_handler(app: AlphaGateApp):
                         self._client_ip(),
                         self.headers.get("User-Agent", ""),
                     )
-                    self._send_json(402, info, extra_headers={"X-Payment-Required": "x402"})
+                    self._send_json(
+                        402,
+                        info,
+                        extra_headers={
+                            "X-Payment-Required": "x402",
+                            "PAYMENT-REQUIRED": encode_x402_header_b64(info),
+                        },
+                    )
                     return
-                if info.get("auth_mode") in ("x402_usdc", "x402_sol"):
+                if info.get("auth_mode") in ("x402_usdc", "x402_sol", "x402_facilitator"):
                     app.notifier.notify_revenue(
                         "x402_call",
                         float(info.get("amount_usdc") or app.settings.x402_price_dossier_usdc),
@@ -568,7 +615,12 @@ def make_handler(app: AlphaGateApp):
                 try:
                     res = app.engines.full_trap_dossier(token_q, trade_size_usd=size_usd, lang=lang)
                     res["billing"] = info
-                    self._send_json(200, res)
+                    ok_hdrs: dict[str, str] = {}
+                    if info.get("settlement_response"):
+                        b64_settle = encode_x402_header_b64(info["settlement_response"])
+                        ok_hdrs["PAYMENT-RESPONSE"] = b64_settle
+                        ok_hdrs["X-PAYMENT-RESPONSE"] = b64_settle
+                    self._send_json(200, res, extra_headers=ok_hdrs or None)
                 except Exception as exc:
                     self._send_json(400, {"error": str(exc)})
                 return
@@ -591,6 +643,7 @@ def make_handler(app: AlphaGateApp):
                     description="7-width CLMM optimal LP range & 7-day survival frontier",
                     lang=lang,
                     sol_price_usd=app.engines.get_sol_price_usd(),
+                    facilitator_post_fn=app.facilitator_post_fn,
                 )
                 if not ok:
                     app.notifier.notify_checkout_intent(
@@ -600,9 +653,16 @@ def make_handler(app: AlphaGateApp):
                         self._client_ip(),
                         self.headers.get("User-Agent", ""),
                     )
-                    self._send_json(402, info, extra_headers={"X-Payment-Required": "x402"})
+                    self._send_json(
+                        402,
+                        info,
+                        extra_headers={
+                            "X-Payment-Required": "x402",
+                            "PAYMENT-REQUIRED": encode_x402_header_b64(info),
+                        },
+                    )
                     return
-                if info.get("auth_mode") in ("x402_usdc", "x402_sol"):
+                if info.get("auth_mode") in ("x402_usdc", "x402_sol", "x402_facilitator"):
                     app.notifier.notify_revenue(
                         "x402_call",
                         float(info.get("amount_usdc") or app.settings.x402_price_alpha_usdc),
@@ -615,7 +675,12 @@ def make_handler(app: AlphaGateApp):
                 try:
                     res = app.engines.optimize_clmm_range(token_q, capital_usd=cap, lang=lang)
                     res["billing"] = info
-                    self._send_json(200, res)
+                    ok_hdrs2: dict[str, str] = {}
+                    if info.get("settlement_response"):
+                        b64_settle2 = encode_x402_header_b64(info["settlement_response"])
+                        ok_hdrs2["PAYMENT-RESPONSE"] = b64_settle2
+                        ok_hdrs2["X-PAYMENT-RESPONSE"] = b64_settle2
+                    self._send_json(200, res, extra_headers=ok_hdrs2 or None)
                 except Exception as exc:
                     self._send_json(400, {"error": str(exc)})
                 return
@@ -665,8 +730,45 @@ def make_handler(app: AlphaGateApp):
                     notifier=app.notifier,
                     client_ip=self._client_ip(),
                     user_agent=self.headers.get("User-Agent", ""),
+                    facilitator_post_fn=app.facilitator_post_fn,
                 )
                 self._send_json(200, resp)
+                return
+
+            if path == "/api/pay/build-wsol-ata-tx":
+                payer = str(body.get("payer") or body.get("account") or "").strip()
+                merchant = app.settings.effective_merchant_wallet
+                if not is_valid_solana_address(payer):
+                    self._send_json(400, {"error": "Valid payer wallet public key is required."})
+                    return
+                expected_ata = derive_associated_token_address(merchant, SOL_MINT)
+                try:
+                    existing = app.rpc.find_token_account(merchant, SOL_MINT)
+                    if existing and existing.get("pubkey"):
+                        self._send_json(200, {"already_initialized": True, "wsol_ata": existing["pubkey"], "merchant": merchant})
+                        return
+                except Exception:
+                    pass
+                try:
+                    bh = app.rpc.get_latest_blockhash()
+                    tx_b64, ata_addr = build_unsigned_create_ata_tx(
+                        payer_pubkey=payer,
+                        owner_pubkey=merchant,
+                        mint_pubkey=SOL_MINT,
+                        recent_blockhash=bh,
+                    )
+                    self._send_json(
+                        200,
+                        {
+                            "already_initialized": False,
+                            "wsol_ata": ata_addr,
+                            "merchant": merchant,
+                            "transaction": tx_b64,
+                            "est_rent_sol": 0.00204,
+                        },
+                    )
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc), "wsol_ata": expected_ata})
                 return
 
             if path == "/api/swap/build":

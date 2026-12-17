@@ -18,6 +18,8 @@ from .solana_pay import (
     build_x402_challenge,
     extract_api_key,
     extract_payment_signature,
+    extract_x402_facilitator_payload,
+    settle_via_x402_facilitator,
     verify_solana_payment,
 )
 from .store import AlphaGateStore
@@ -61,7 +63,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "alphagate_full_trap_dossier",
-        "description": "[PAID: 0.15 USDC or ~0.001 native SOL via x402, or 1 API Credit] Full 4-step Solana RPC Token-2022 audit (permanentDelegate, transferFee, mint/freeze authority), Top-10 whale wallet breakdown, wash-trade check, and 4-tier ($500-$10K) Kyle's Lambda exit slippage ladder.",
+        "description": "[PAID: 0.02 USDC via x402 (PayAI gasless facilitator supported) or ~0.00035 SOL, or 1 API Credit] Full Solana RPC Token-2022 audit, LP-vs-EOA whale separation, Helius fresh-wallet & shared-funder bundle forensics, and 4-tier ($500-$10K) live Jupiter exit slippage ladder.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -76,7 +78,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "alphagate_rwa_and_clmm_alpha",
-        "description": "[PAID: 0.03 USDC via x402 or 1 API Credit] Live 24/7 Solana tokenized stock (NVDAx/TSLAx/SPYx/AAPLx) parity table AND 7-width CLMM optimal LP range with 7-day survival probability.",
+        "description": "[PAID: 0.01 USDC via x402 or 1 API Credit] Live 24/7 Solana tokenized stock (NVDAx/TSLAx/SPYx/AAPLx) parity table AND 7-width CLMM optimal LP range with 7-day survival probability.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -112,8 +114,9 @@ def authorize_paid_access(
     description: str,
     lang: str,
     sol_price_usd: float = 195.0,
+    facilitator_post_fn: Any = None,
 ) -> tuple[bool, dict[str, Any]]:
-    """Shared authorization gate for both REST (/api/pro/*) and MCP paid tools (USDC or native SOL)."""
+    """Shared authorization gate for both REST (/api/pro/*) and MCP paid tools (API Key, x402 V2 PayAI Facilitator, or direct USDC/SOL tx)."""
     api_key = extract_api_key(headers, args)
     if api_key:
         res = store.consume_api_key(api_key, cost_credits=credit_cost)
@@ -128,6 +131,55 @@ def authorize_paid_access(
             error_message=str(res.get("reason") or "Invalid API Key"),
             sol_price_usd=sol_price_usd,
         )
+
+    fac_payload = extract_x402_facilitator_payload(headers)
+    if fac_payload is not None:
+        f_ver = settle_via_x402_facilitator(
+            settings=settings,
+            payment_payload=fac_payload,
+            price_usdc=price_usdc,
+            resource_path=endpoint,
+            description=description,
+            facilitator_post_fn=facilitator_post_fn,
+        )
+        if not f_ver.get("verified"):
+            return False, build_x402_challenge(
+                settings,
+                resource_path=endpoint,
+                price_usdc=price_usdc,
+                description=description,
+                lang=lang,
+                error_message=str(f_ver.get("reason") or "x402 facilitator verification failed."),
+                sol_price_usd=sol_price_usd,
+            )
+        f_sig = str(f_ver["signature"])
+        claimed = store.claim_payment_signature(
+            signature=f_sig,
+            kind="x402_facilitator",
+            payer=str(f_ver.get("payer") or "x402_agent"),
+            amount_usdc=float(f_ver.get("amount_usdc") or price_usdc),
+            endpoint=endpoint,
+            lang=lang,
+        )
+        if not claimed:
+            return False, build_x402_challenge(
+                settings,
+                resource_path=endpoint,
+                price_usdc=price_usdc,
+                description=description,
+                lang=lang,
+                error_message="Replay rejected: Solana payment signature was already consumed.",
+                sol_price_usd=sol_price_usd,
+            )
+        return True, {
+            "auth_mode": "x402_facilitator",
+            "currency": "USDC",
+            "amount_usdc": f_ver["amount_usdc"],
+            "amount_sol": 0.0,
+            "payer": f_ver["payer"],
+            "signature": f_sig,
+            "settlement_response": f_ver.get("settlement_response"),
+        }
 
     pay_sig = extract_payment_signature(headers, args)
     if pay_sig:
@@ -209,6 +261,7 @@ def handle_mcp_jsonrpc(
     notifier: Any = None,
     client_ip: str = "",
     user_agent: str = "",
+    facilitator_post_fn: Any = None,
 ) -> dict[str, Any]:
     req_id = payload.get("id")
     method = payload.get("method", "")
@@ -279,6 +332,7 @@ def handle_mcp_jsonrpc(
                     description="Full Solana Token-2022, whale & Kyle's Lambda risk dossier",
                     lang=lang,
                     sol_price_usd=engines.get_sol_price_usd(),
+                    facilitator_post_fn=facilitator_post_fn,
                 )
                 if not ok:
                     if notifier:
@@ -291,7 +345,7 @@ def handle_mcp_jsonrpc(
                 )
                 res["billing"] = info
                 if notifier:
-                    if info.get("auth_mode") in ("x402_usdc", "x402_sol"):
+                    if info.get("auth_mode") in ("x402_usdc", "x402_sol", "x402_facilitator"):
                         notifier.notify_revenue(
                             "mcp_x402",
                             float(info.get("amount_usdc") or settings.x402_price_dossier_usdc),
@@ -315,6 +369,7 @@ def handle_mcp_jsonrpc(
                     description="24/7 Solana RWA parity arbitrage + 7-width CLMM LP range optimizer",
                     lang=lang,
                     sol_price_usd=engines.get_sol_price_usd(),
+                    facilitator_post_fn=facilitator_post_fn,
                 )
                 if not ok:
                     if notifier:
@@ -327,7 +382,7 @@ def handle_mcp_jsonrpc(
                     lang=lang,
                 )
                 if notifier:
-                    if info.get("auth_mode") in ("x402_usdc", "x402_sol"):
+                    if info.get("auth_mode") in ("x402_usdc", "x402_sol", "x402_facilitator"):
                         notifier.notify_revenue(
                             "mcp_x402",
                             float(info.get("amount_usdc") or settings.x402_price_alpha_usdc),

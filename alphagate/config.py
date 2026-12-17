@@ -71,14 +71,21 @@ class Settings:
     jupiter_referral_account: str = ""
     jupiter_fee_bps: int = 50
 
-    x402_price_dossier_usdc: float = 0.15
-    x402_price_alpha_usdc: float = 0.03
+    x402_price_dossier_usdc: float = 0.02
+    x402_price_alpha_usdc: float = 0.01
     x402_price_polyquant_usdc: float = 0.05
+    x402_facilitator_url: str = "https://facilitator.payai.network"
+    x402_solana_fee_payer: str = ""
     credit_pack_usdc: float = 10.00
     credit_pack_credits: int = 800
     pro_monthly_usdc: float = 19.00
     pro_monthly_credits: int = 5000
     monthly_target_usdc: float = 220.00
+
+    gmgn_ref_code: str = ""
+    trojan_ref_code: str = ""
+    axiom_ref_code: str = ""
+    bullx_ref_code: str = ""
 
     polyquant_state_path: str = "/home/root/pred_arb_bot/data/poly_quant_state.json"
     polyquant_protect_delay_sec: int = 15
@@ -127,7 +134,90 @@ class Settings:
     def x402_network(self) -> str:
         if self.solana_cluster.lower() == "devnet":
             return "solana-devnet"
-        return "solana-mainnet"
+        return "solana"
+
+    @property
+    def x402_caip2_network(self) -> str:
+        if self.solana_cluster.lower() == "devnet":
+            return "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"
+        return "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
+
+    @property
+    def effective_x402_fee_payer(self) -> str:
+        if self.x402_solana_fee_payer.strip():
+            return self.x402_solana_fee_payer.strip()
+        if self.solana_cluster.lower() == "devnet":
+            return "2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4"
+        return "CjNFTjvBhbJJd2B5ePPMHRLx1ELZpa8dwQgGL727eKww"
+
+
+def _clean_ref_token(raw: str, max_len: int = 32) -> str:
+    cleaned = "".join(ch for ch in (raw or "").strip() if ch.isalnum() or ch in ("_", "-"))
+    return cleaned[:max_len]
+
+
+def build_partner_trade_links(
+    settings: Settings,
+    mint: str,
+    group_override: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Build zero-wallet-connect affiliate trade links (GMGN, Trojan, BullX, Axiom) with optional TG group split."""
+    clean_mint = (mint or "").strip()
+    ov = group_override or {}
+    gmgn_ref = _clean_ref_token(ov.get("gmgn") or settings.gmgn_ref_code)
+    trojan_raw = (ov.get("trojan") or settings.trojan_ref_code or "").strip()
+    if trojan_raw.startswith("r-"):
+        trojan_raw = trojan_raw[2:]
+    trojan_ref = _clean_ref_token(trojan_raw)
+    axiom_ref = _clean_ref_token((ov.get("axiom") or settings.axiom_ref_code or "").strip().lstrip("@"))
+    bullx_ref = _clean_ref_token(ov.get("bullx") or settings.bullx_ref_code)
+
+    gmgn_web = (
+        f"https://gmgn.ai/sol/token/{gmgn_ref}_{clean_mint}"
+        if (gmgn_ref and clean_mint)
+        else (f"https://gmgn.ai/sol/token/{clean_mint}" if clean_mint else "https://gmgn.ai/?chain=sol")
+    )
+    if gmgn_ref and clean_mint and len(f"i_{gmgn_ref}_sol_{clean_mint}") <= 64:
+        gmgn_tg = f"https://t.me/gmgnaibot?start=i_{gmgn_ref}_sol_{clean_mint}"
+    elif gmgn_ref:
+        gmgn_tg = f"https://t.me/gmgnaibot?start=i_{gmgn_ref}"
+    elif clean_mint and len(f"sol_{clean_mint}") <= 64:
+        gmgn_tg = f"https://t.me/gmgnaibot?start=sol_{clean_mint}"
+    else:
+        gmgn_tg = "https://t.me/gmgnaibot"
+
+    if trojan_ref:
+        t_payload = f"r-{trojan_ref}-{clean_mint}" if clean_mint else f"r-{trojan_ref}"
+        if len(t_payload) > 64:
+            t_payload = f"r-{trojan_ref}"[:64]
+        trojan_tg = f"https://t.me/solana_trojanbot?start={t_payload}"
+    elif clean_mint and len(clean_mint) <= 64:
+        trojan_tg = f"https://t.me/solana_trojanbot?start={clean_mint}"
+    else:
+        trojan_tg = "https://t.me/solana_trojanbot"
+
+    axiom_web = (
+        f"https://axiom.trade/t/{clean_mint}/@{axiom_ref}"
+        if (axiom_ref and clean_mint)
+        else (f"https://axiom.trade/t/{clean_mint}" if clean_mint else "https://axiom.trade")
+    )
+    bullx_web = (
+        f"https://neo.bullx.io/terminal?chainId=1399811149&address={clean_mint}"
+        + (f"&r={bullx_ref}" if bullx_ref else "")
+    )
+    return {
+        "gmgn_web_url": gmgn_web,
+        "gmgn_tg_url": gmgn_tg,
+        "trojan_tg_url": trojan_tg,
+        "axiom_web_url": axiom_web,
+        "bullx_web_url": bullx_web,
+        "referral_codes_configured": {
+            "gmgn": bool(gmgn_ref),
+            "trojan": bool(trojan_ref),
+            "axiom": bool(axiom_ref),
+            "bullx": bool(bullx_ref),
+        },
+    }
 
 
 def load_settings(env_file: Path | None = None) -> Settings:
@@ -167,14 +257,20 @@ def load_settings(env_file: Path | None = None) -> Settings:
         merchant_solana_wallet=_env_str(dotenv, "MERCHANT_SOLANA_WALLET", ""),
         jupiter_referral_account=_env_str(dotenv, "JUPITER_REFERRAL_ACCOUNT", ""),
         jupiter_fee_bps=max(0, min(255, _env_int(dotenv, "JUPITER_FEE_BPS", 50))),
-        x402_price_dossier_usdc=_env_float(dotenv, "X402_PRICE_DOSSIER_USDC", 0.15),
-        x402_price_alpha_usdc=_env_float(dotenv, "X402_PRICE_ALPHA_USDC", 0.03),
+        x402_price_dossier_usdc=_env_float(dotenv, "X402_PRICE_DOSSIER_USDC", 0.02),
+        x402_price_alpha_usdc=_env_float(dotenv, "X402_PRICE_ALPHA_USDC", 0.01),
         x402_price_polyquant_usdc=_env_float(dotenv, "X402_PRICE_POLYQUANT_USDC", 0.05),
+        x402_facilitator_url=_env_str(dotenv, "X402_FACILITATOR_URL", "https://facilitator.payai.network").rstrip("/"),
+        x402_solana_fee_payer=_env_str(dotenv, "X402_SOLANA_FEE_PAYER", ""),
         credit_pack_usdc=_env_float(dotenv, "CREDIT_PACK_USDC", 10.00),
         credit_pack_credits=_env_int(dotenv, "CREDIT_PACK_CREDITS", 800),
         pro_monthly_usdc=_env_float(dotenv, "PRO_MONTHLY_USDC", 19.00),
         pro_monthly_credits=_env_int(dotenv, "PRO_MONTHLY_CREDITS", 5000),
         monthly_target_usdc=_env_float(dotenv, "MONTHLY_TARGET_USDC", 220.00),
+        gmgn_ref_code=_env_str(dotenv, "GMGN_REF_CODE", ""),
+        trojan_ref_code=_env_str(dotenv, "TROJAN_REF_CODE", ""),
+        axiom_ref_code=_env_str(dotenv, "AXIOM_REF_CODE", ""),
+        bullx_ref_code=_env_str(dotenv, "BULLX_REF_CODE", ""),
         polyquant_state_path=_env_str(
             dotenv, "POLYQUANT_STATE_PATH", "/home/root/pred_arb_bot/data/poly_quant_state.json"
         ),

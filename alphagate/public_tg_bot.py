@@ -17,7 +17,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable
 
-from .config import Settings
+from .config import Settings, build_partner_trade_links
 from .engines import AlphaGateEngines
 from .i18n import UI_STRINGS, get_ui_strings, resolve_lang
 from .solana_pay import is_valid_solana_address
@@ -51,8 +51,13 @@ def extract_solana_mint_from_text(text: str) -> str | None:
     return None
 
 
-def format_tg_report_card(rep: dict[str, Any], lang: str, base_url: str) -> tuple[str, dict[str, Any]]:
-    """Build concise Telegram safety report card + inline Buy/Sell & verification buttons."""
+def format_tg_report_card(
+    rep: dict[str, Any],
+    lang: str,
+    base_url: str,
+    partner_links: dict[str, Any] | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """Build concise Telegram safety report card + inline Buy/Sell, GMGN/Trojan & verification buttons."""
     norm = resolve_lang(query_lang=lang)
     ui = get_ui_strings(norm)
     guard = str(rep.get("swap_guard") or "WARN")
@@ -71,7 +76,11 @@ def format_tg_report_card(rep: dict[str, Any], lang: str, base_url: str) -> tupl
     slip_raw = rep.get("est_exit_slippage_bps")
     slip_s = f"{float(slip_raw) / 100.0:.2f}%" if slip_raw is not None else unv
     t10 = rep.get("top10_whales_pct")
-    whales_s = f"{float(t10):.1f}%" if t10 is not None else ("N/A" if dq.get("whales_verified") else unv)
+    lp_pct = float(rep.get("lp_locked_pct") or 0.0)
+    if t10 is not None:
+        whales_s = f"{float(t10):.1f}% (excl. LP {lp_pct:.0f}%)" if lp_pct >= 1.0 else f"{float(t10):.1f}%"
+    else:
+        whales_s = "N/A" if dq.get("whales_verified") else unv
     liq_s = (
         f"{_fmt_usd(rep.get('tvl_usd', 0))} / {_fmt_usd(rep.get('volume_24h_usd', 0))}" if market_ok_v else unv
     )
@@ -110,16 +119,28 @@ def format_tg_report_card(rep: dict[str, Any], lang: str, base_url: str) -> tupl
         if guard == "BLOCK"
         else [{"text": buy_lbl, "url": term_url}, {"text": sell_lbl, "url": term_url}]
     )
-    markup = {
-        "inline_keyboard": [
-            [{"text": f"👻 Phantom App ({sym})", "url": phantom_url}],
-            row1,
+    plinks = partner_links or rep.get("partner_links") or {}
+    gmgn_url = str(plinks.get("gmgn_web_url") or f"https://gmgn.ai/sol/token/{mint}")
+    trojan_url = str(plinks.get("trojan_tg_url") or "https://t.me/solana_trojanbot")
+
+    rows_kb: list[list[dict[str, str]]] = [
+        [{"text": f"👻 Phantom App ({sym})", "url": phantom_url}],
+    ]
+    if guard != "BLOCK":
+        rows_kb.append(
             [
-                {"text": "📊 DexScreener", "url": f"https://dexscreener.com/solana/{mint}"},
-                {"text": "🔎 Solscan", "url": f"https://solscan.io/token/{mint}"},
-            ],
+                {"text": f"⚡ GMGN ({sym})", "url": gmgn_url},
+                {"text": "🐴 Trojan Bot", "url": trojan_url},
+            ]
+        )
+    rows_kb.append(row1)
+    rows_kb.append(
+        [
+            {"text": "📊 DexScreener", "url": f"https://dexscreener.com/solana/{mint}"},
+            {"text": "🔎 Solscan", "url": f"https://solscan.io/token/{mint}"},
         ]
-    }
+    )
+    markup = {"inline_keyboard": rows_kb}
     return "\n".join(lines), markup
 
 
@@ -132,11 +153,15 @@ class PublicTelegramCheckBot:
         engines: AlphaGateEngines,
         notifier: Any = None,
         sender_fn: Callable[[Any, str, dict[str, Any] | None], bool] | None = None,
+        store: Any = None,
+        admin_checker_fn: Callable[[Any, Any], bool] | None = None,
     ) -> None:
         self.settings = settings
         self.engines = engines
         self.notifier = notifier
         self._sender_fn = sender_fn
+        self.store = store
+        self._admin_checker_fn = admin_checker_fn
         self._ctx = _ssl_context()
 
     @property
@@ -194,6 +219,7 @@ class PublicTelegramCheckBot:
                     {"command": "start", "description": "Free Solana Safety Check & Safe Swap"},
                     {"command": "trending", "description": "Top 5 hot new Solana coins right now"},
                     {"command": "check", "description": "Check a token symbol or Mint address"},
+                    {"command": "setref", "description": "Group Admins: 50/50 GMGN & Trojan fee rev-share"},
                 ]
             },
         )
@@ -219,6 +245,39 @@ class PublicTelegramCheckBot:
             payload["reply_to_message_id"] = int(reply_to_message_id)
         res = self._api_call("sendMessage", payload)
         return bool(res and res.get("ok"))
+
+    def is_group_admin(self, chat_id: Any, user_id: Any) -> bool:
+        if not user_id:
+            return False
+        if self._admin_checker_fn is not None:
+            return bool(self._admin_checker_fn(chat_id, user_id))
+        res = self._api_call("getChatMember", {"chat_id": chat_id, "user_id": user_id})
+        status = str(((res or {}).get("result") or {}).get("status") or "")
+        return status in ("creator", "administrator")
+
+    def _resolve_group_partner_links(self, chat_id: Any, chat_type: str, mint: str, msg_id: Any) -> dict[str, Any]:
+        """50/50 affiliate button split for Telegram groups whose admin configured /setref."""
+        if chat_type not in ("group", "supergroup") or self.store is None:
+            return build_partner_trade_links(self.settings, mint)
+        saved = self.store.kv_get(f"tg_group_ref:{chat_id}")
+        if not isinstance(saved, dict) or not (saved.get("gmgn") or saved.get("trojan")):
+            return build_partner_trade_links(self.settings, mint)
+
+        g_gmgn = str(saved.get("gmgn") or "").strip()
+        g_trojan = str(saved.get("trojan") or "").strip()
+        # Fair 50/50 split: if admin set both codes, alternate which slot carries admin's ref vs AlphaGate's ref
+        parity = int(msg_id or 0) % 2
+        override: dict[str, str] = {}
+        if g_gmgn and not g_trojan:
+            override["gmgn"] = g_gmgn
+        elif g_trojan and not g_gmgn:
+            override["trojan"] = g_trojan
+        elif g_gmgn and g_trojan:
+            if parity == 0:
+                override["gmgn"] = g_gmgn
+            else:
+                override["trojan"] = g_trojan
+        return build_partner_trade_links(self.settings, mint, group_override=override)
 
     def handle_update(self, update: dict[str, Any]) -> dict[str, Any]:
         msg = update.get("message") or {}
@@ -249,7 +308,8 @@ class PublicTelegramCheckBot:
                 f"⚡ AlphaGate — {ui['simple_hero_title']}\n\n"
                 f"{ui['simple_hero_sub']}\n\n"
                 f"🔥 Hot now: {hot_line}\n"
-                "👉 Paste any Solana Mint address or Pump.fun / DexScreener link (or use /trending)."
+                "👉 Paste any Solana Mint address or Pump.fun / DexScreener link (or use /trending).\n"
+                "🤝 Group Admins: Add me to your Solana group & run /setref gmgn=CODE trojan=CODE for 50/50 affiliate rev-share!"
             )
             markup = {
                 "inline_keyboard": [
@@ -269,6 +329,49 @@ class PublicTelegramCheckBot:
                 kb.append([{"text": f"🔍 Check & Swap ${tok['symbol']}", "url": f"{base}/{lang}?token={tok['mint']}"}])
             self.send_message(chat_id, "\n".join(lines), reply_markup={"inline_keyboard": kb}, reply_to_message_id=msg_id)
             return {"handled": True, "action": "trending", "count": len(spots)}
+
+        if cmd == "/setref":
+            if chat_type not in ("group", "supergroup"):
+                self.send_message(
+                    chat_id,
+                    "🤝 Add @AlphaGateSol_bot to your Solana Telegram group first, then run:\n/setref gmgn=YOUR_CODE trojan=YOUR_CODE",
+                    reply_to_message_id=msg_id,
+                )
+                return {"handled": True, "action": "setref_dm_hint"}
+            if not self.is_group_admin(chat_id, from_u.get("id")):
+                self.send_message(chat_id, "⚠️ Only group administrators can configure /setref.", reply_to_message_id=msg_id)
+                return {"handled": True, "action": "setref_denied"}
+            if self.store is None:
+                return {"handled": False, "reason": "no_store"}
+            args_str = text.split(None, 1)[1].strip() if len(text.split(None, 1)) > 1 else ""
+            if args_str.lower() in ("reset", "clear"):
+                self.store.kv_set(f"tg_group_ref:{chat_id}", {})
+                self.send_message(chat_id, "✅ Group referral overrides cleared.", reply_to_message_id=msg_id)
+                return {"handled": True, "action": "setref_cleared"}
+            parsed_refs: dict[str, str] = {}
+            for tok in args_str.replace(",", " ").split():
+                if "=" in tok:
+                    k, v = tok.split("=", 1)
+                    kl = k.strip().lower()
+                    vc = "".join(c for c in v.strip() if c.isalnum() or c in ("_", "-"))[:32]
+                    if kl in ("gmgn", "trojan") and vc:
+                        parsed_refs[kl] = vc
+            if not parsed_refs:
+                self.send_message(
+                    chat_id,
+                    "🤝 Usage (Group Admins): /setref gmgn=YOUR_GMGN_CODE trojan=YOUR_TROJAN_CODE\n(50/50 affiliate button share on every CA pasted in this group!)",
+                    reply_to_message_id=msg_id,
+                )
+                return {"handled": True, "action": "setref_usage"}
+            parsed_refs["updated_by"] = str(from_u.get("id") or "")
+            self.store.kv_set(f"tg_group_ref:{chat_id}", parsed_refs)
+            summary_s = ", ".join(f"{k}={v}" for k, v in parsed_refs.items() if k in ("gmgn", "trojan"))
+            self.send_message(
+                chat_id,
+                f"✅ Group 50/50 Affiliate Rev-Share activated ({summary_s})! Paste any Solana CA to test.",
+                reply_to_message_id=msg_id,
+            )
+            return {"handled": True, "action": "setref_saved", "refs": parsed_refs}
 
         # Extract token target: explicit /check, pasted Mint (works in DMs & groups), or DM ticker
         token_q: str | None = None
@@ -300,7 +403,8 @@ class PublicTelegramCheckBot:
                 )
             return {"handled": False, "reason": "token_not_found"}
 
-        card_text, markup = format_tg_report_card(rep, lang=lang, base_url=base)
+        plinks = self._resolve_group_partner_links(chat_id, chat_type, rep["mint"], msg_id)
+        card_text, markup = format_tg_report_card(rep, lang=lang, base_url=base, partner_links=plinks)
         self.send_message(chat_id, card_text, reply_markup=markup, reply_to_message_id=msg_id)
         if self.notifier is not None:
             self.notifier.notify_visitor_scan(

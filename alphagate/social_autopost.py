@@ -106,6 +106,8 @@ _X_RISK_NOTES: dict[str, tuple[str, str, str]] = {
     "onchain_unverified": ("Unverified", "未能驗證", "미검증"),
     "whales_unverified": ("Holders unverified", "持倉未驗證", "보유자 미검증"),
     "market_data_unverified": ("No live market data", "池數據未驗證", "시장데이터 없음"),
+    "burner_cluster_suspected": ("Split burner cluster", "疑似分倉老鼠倉", "세력 분산지갑 의심"),
+    "shared_funder_cluster": ("Bundled insiders", "同源母錢包老鼠倉", "동일 자금원 번들"),
     "ALLOW": ("Clean on-chain", "暫無高危陷阱", "온체인 안전"),
     "WARN": ("Caution flags", "中度風險留意", "리스크 주의"),
     "BLOCK": ("High risk trap", "極高危勿亂衝", "고위험 스캠"),
@@ -203,16 +205,28 @@ def format_tg_channel_post(rep: dict[str, Any], base_url: str) -> tuple[str, dic
             {"text": "🏃 Sell / 逃生賣出", "url": term_url},
         ]
     )
-    markup = {
-        "inline_keyboard": [
-            [{"text": f"👻 Phantom App 一鍵買賣 ${sym}", "url": phantom_url}],
-            row1,
+    plinks = rep.get("partner_links") or {}
+    gmgn_url = str(plinks.get("gmgn_web_url") or f"https://gmgn.ai/sol/token/{mint}")
+    trojan_url = str(plinks.get("trojan_tg_url") or "https://t.me/solana_trojanbot")
+
+    kb_rows: list[list[dict[str, str]]] = [
+        [{"text": f"👻 Phantom App 一鍵買賣 ${sym}", "url": phantom_url}],
+    ]
+    if guard != "BLOCK":
+        kb_rows.append(
             [
-                {"text": "🤖 Check Any Coin Bot", "url": "https://t.me/AlphaGateSol_bot"},
-                {"text": "📊 DexScreener", "url": f"https://dexscreener.com/solana/{mint}"},
-            ],
+                {"text": f"⚡ GMGN 看線買入 ${sym}", "url": gmgn_url},
+                {"text": "🐴 Trojan 秒買", "url": trojan_url},
+            ]
+        )
+    kb_rows.append(row1)
+    kb_rows.append(
+        [
+            {"text": "🤖 Check Any Coin Bot", "url": "https://t.me/AlphaGateSol_bot"},
+            {"text": "📊 DexScreener", "url": f"https://dexscreener.com/solana/{mint}"},
         ]
-    }
+    )
+    markup = {"inline_keyboard": kb_rows}
     return text, markup
 
 

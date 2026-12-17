@@ -371,27 +371,33 @@ class AlphaGateTestSuite(unittest.TestCase):
         status, headers, raw = self._req("/api/pro/dossier?token=BONK&lang=vi")
         self.assertEqual(status, 402)
         self.assertEqual(headers.get("x-payment-required"), "x402")
+        self.assertIn("payment-required", headers)
+        hdr_obj = json.loads(base64.b64decode(headers["payment-required"]).decode("utf-8"))
+        self.assertEqual(hdr_obj["x402Version"], 2)
         payload = json.loads(raw)
-        self.assertEqual(payload["x402Version"], 1)
-        self.assertEqual(len(payload["accepts"]), 2)
+        self.assertEqual(payload["x402Version"], 2)
+        self.assertEqual(len(payload["accepts"]), 3)
         accept = payload["accepts"][0]
+        self.assertEqual(accept["network"], "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp")
         self.assertEqual(accept["payTo"], TEST_MERCHANT)
         self.assertEqual(accept["asset"], self.settings.usdc_mint)
-        self.assertEqual(accept["maxAmountRequired"], "150000")  # 0.15 USDC impulse micro-pay
+        self.assertEqual(accept["amount"], "20000")  # 0.02 USDC market-clearing x402 rate
+        self.assertEqual(accept["maxAmountRequired"], "20000")
+        self.assertEqual(accept["extra"]["feePayer"], "CjNFTjvBhbJJd2B5ePPMHRLx1ELZpa8dwQgGL727eKww")
         sol_accept = payload["accepts"][1]
         self.assertEqual(sol_accept["payTo"], TEST_MERCHANT)
         self.assertEqual(sol_accept["extra"]["symbol"], "SOL")
-        self.assertGreater(int(sol_accept["maxAmountRequired"]), 100_000)
+        self.assertGreater(int(sol_accept["maxAmountRequired"]), 50_000)
 
     def test_05_x402_payment_unlocks_and_blocks_replay(self) -> None:
-        # 0.05 USDC underpayment must be rejected when dossier price is 0.15 USDC
-        under_sig = "5x402Underpaid050Signature00000000000000000000000000000000000000"
-        self.rpc.register_usdc_tx(under_sig, 0.05)
+        # 0.005 USDC underpayment must be rejected when dossier price is 0.02 USDC
+        under_sig = "5x402Underpaid005Signature00000000000000000000000000000000000000"
+        self.rpc.register_usdc_tx(under_sig, 0.005)
         st_u, _, _ = self._req(f"/api/pro/dossier?token={TRAP_MINT}", headers={"X-Payment-Signature": under_sig})
         self.assertEqual(st_u, 402)
 
         sig = "5x402ValidSolanaSignature11111111111111111111111111111111111111111"
-        self.rpc.register_usdc_tx(sig, 0.15)
+        self.rpc.register_usdc_tx(sig, 0.02)
 
         # First call succeeds via X-Payment-Signature and returns Top-10 whale accounts + 4-tier exit ladder
         st1, _, raw1 = self._req(f"/api/pro/dossier?token={TRAP_MINT}&lang=zh-TW", headers={"X-Payment-Signature": sig})
@@ -408,9 +414,9 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertEqual(st2, 402)
         self.assertIn("Replay rejected", json.loads(raw2)["error"])
 
-        # Direct native SOL micro-payment (~0.0008 SOL at $195/SOL >= 0.15 USDC) also unlocks & blocks replay!
+        # Direct native SOL micro-payment (~0.00015 SOL at $195/SOL >= 0.02 USDC) also unlocks & blocks replay!
         sol_sig = "5x402NativeSolSignature99999999999999999999999999999999999999999"
-        self.rpc.register_sol_tx(sol_sig, 0.00085)
+        self.rpc.register_sol_tx(sol_sig, 0.0002)
         st_s1, _, raw_s1 = self._req(f"/api/pro/dossier?token={TRAP_MINT}&lang=zh-TW", headers={"X-Payment-Signature": sol_sig})
         self.assertEqual(st_s1, 200)
         d_sol = json.loads(raw_s1)
@@ -553,7 +559,13 @@ class AlphaGateTestSuite(unittest.TestCase):
 
         st_x, _, raw_x = self._req("/.well-known/x402.json")
         self.assertEqual(st_x, 200)
-        self.assertEqual(json.loads(raw_x)["x402Version"], 1)
+        x_man = json.loads(raw_x)
+        self.assertEqual(x_man["x402Version"], 2)
+        self.assertEqual(x_man["network"], "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp")
+
+        st_disc, _, raw_disc = self._req("/discovery/resources")
+        self.assertEqual(st_disc, 200)
+        self.assertEqual(len(json.loads(raw_disc)["resources"]), 2)
 
         st_act, _, raw_act = self._req("/actions.json")
         self.assertEqual(st_act, 200)
@@ -565,8 +577,8 @@ class AlphaGateTestSuite(unittest.TestCase):
 
     def test_11_micropay_build_tx_all_plans(self) -> None:
         expected = {
-            "x402_dossier": 0.15,
-            "x402_alpha": 0.03,
+            "x402_dossier": 0.02,
+            "x402_alpha": 0.01,
             "x402_polyquant": 0.05,
             "credit_pack": 10.0,
             "pro_monthly": 19.0,
@@ -588,8 +600,8 @@ class AlphaGateTestSuite(unittest.TestCase):
         sol_data = json.loads(raw_sol)
         self.assertEqual(sol_data["currency"], "SOL")
         self.assertEqual(sol_data["mode"], "unsigned_sol_tx")
-        self.assertGreater(sol_data["amount_sol"], 0.0005)
-        self.assertGreater(sol_data["lamports"], 500_000)
+        self.assertGreater(sol_data["amount_sol"], 0.00005)
+        self.assertGreater(sol_data["lamports"], 50_000)
         tx_bytes = base64.b64decode(sol_data["transaction"])
         # 1 signature (1 + 64 bytes) + legacy header [1, 0, 2] (payer, dst, sys, memo)
         self.assertEqual(tx_bytes[0], 1)
@@ -960,7 +972,7 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertEqual(st_tx, 200)
         tx_pack = json.loads(raw_tx)
         self.assertEqual(tx_pack["currency"], "SOL")
-        self.assertEqual(tx_pack["amount_usdc"], 0.15)
+        self.assertEqual(tx_pack["amount_usdc"], 0.02)
         self.assertIsNotNone(tx_pack["transaction"])
 
         # 3. PKCE OAuth 2.0 state MUST survive consecutive 2-hour refreshes even if stale .env tokens exist
@@ -1100,6 +1112,224 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertTrue(all(l["method"] == "jupiter_live" for l in ladder))
         self.assertAlmostEqual(ladder[0]["est_slippage_pct"], 3.0, delta=0.2)
         self.assertIsNotNone(dos["top1_whale_pct"])
+
+    def test_21_x402_v2_payai_facilitator_settlement_and_replay_guard(self) -> None:
+        fac_calls: list[str] = []
+        settled_sig = "5PayAiFacilitatorSettledTxSignature7777777777777777777777777777777"
+
+        def _fake_facilitator(endpoint: str, body: dict[str, Any]) -> dict[str, Any]:
+            fac_calls.append(endpoint)
+            self.assertEqual(body["paymentRequirements"]["payTo"], TEST_MERCHANT)
+            self.assertEqual(body["paymentRequirements"]["amount"], "20000")
+            if endpoint == "/verify":
+                return {"isValid": True, "payer": TEST_PAYER}
+            if endpoint == "/settle":
+                return {
+                    "success": True,
+                    "transaction": settled_sig,
+                    "network": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+                    "payer": TEST_PAYER,
+                }
+            raise AssertionError(f"Unexpected endpoint {endpoint}")
+
+        self.app.facilitator_post_fn = _fake_facilitator
+        signed_payload = base64.b64encode(
+            json.dumps(
+                {
+                    "x402Version": 2,
+                    "scheme": "exact",
+                    "network": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+                    "payload": {"transaction": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAA=="},
+                }
+            ).encode("utf-8")
+        ).decode("ascii")
+
+        st, hdrs, raw = self._req(
+            "/api/pro/dossier?token=BONK&lang=en",
+            headers={"PAYMENT-SIGNATURE": signed_payload},
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(fac_calls, ["/verify", "/settle"])
+        self.assertIn("payment-response", hdrs)
+        settle_hdr = json.loads(base64.b64decode(hdrs["payment-response"]).decode("utf-8"))
+        self.assertEqual(settle_hdr["transaction"], settled_sig)
+        dos = json.loads(raw)
+        self.assertEqual(dos["billing"]["auth_mode"], "x402_facilitator")
+
+        # Replaying same settled signature via facilitator must be rejected
+        st_rep, _, raw_rep = self._req(
+            "/api/pro/dossier?token=BONK&lang=en",
+            headers={"PAYMENT-SIGNATURE": signed_payload},
+        )
+        self.assertEqual(st_rep, 402)
+        self.assertIn("Replay rejected", json.loads(raw_rep)["error"])
+
+    def test_22_helius_lp_separation_burner_cluster_and_shared_funder_forensics(self) -> None:
+        from alphagate.solana_pay import SolanaRPCClient
+
+        mint_x = b58encode(b"\x55" * 32)
+        lp_owner = b58encode(b"\x11" * 32)
+        b1 = b58encode(b"\x21" * 32)
+        b2 = b58encode(b"\x22" * 32)
+        b3 = b58encode(b"\x23" * 32)
+        mother_funder = b58encode(b"\x99" * 32)
+
+        class _ForensicRPC(SolanaRPCClient):
+            def __init__(self) -> None:
+                super().__init__("http://127.0.0.1:1")
+
+            def call(self, method: str, params: list[Any] | None = None) -> Any:
+                params = params or []
+                if method == "getAccountInfo":
+                    return {
+                        "value": {
+                            "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+                            "data": {"parsed": {"info": {"decimals": 6, "supply": "1000000000", "mintAuthority": None, "freezeAuthority": None}}},
+                        }
+                    }
+                if method == "getTokenLargestAccounts":
+                    return {
+                        "value": [
+                            {"address": "ATA_LP", "amount": "520000000", "decimals": 6, "uiAmount": 520.0},
+                            {"address": "ATA_B1", "amount": "40000000", "decimals": 6, "uiAmount": 40.0},
+                            {"address": "ATA_B2", "amount": "35000000", "decimals": 6, "uiAmount": 35.0},
+                            {"address": "ATA_B3", "amount": "30000000", "decimals": 6, "uiAmount": 30.0},
+                        ]
+                    }
+                if method == "getMultipleAccounts":
+                    keys = params[0]
+                    if keys == ["ATA_LP", "ATA_B1", "ATA_B2", "ATA_B3"]:
+                        return {
+                            "value": [
+                                {"data": {"parsed": {"info": {"owner": lp_owner}}}},
+                                {"data": {"parsed": {"info": {"owner": b1}}}},
+                                {"data": {"parsed": {"info": {"owner": b2}}}},
+                                {"data": {"parsed": {"info": {"owner": b3}}}},
+                            ]
+                        }
+                    return {
+                        "value": [
+                            {"owner": "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA", "lamports": 2_000_000},
+                            {"owner": "11111111111111111111111111111111", "lamports": 15_000_000},
+                            {"owner": "11111111111111111111111111111111", "lamports": 22_000_000},
+                            {"owner": "11111111111111111111111111111111", "lamports": 18_000_000},
+                        ]
+                    }
+                return None
+
+        def _fake_helius_txs(wallet: str) -> list[dict[str, Any]]:
+            return [
+                {
+                    "timestamp": time.time() - 3600,
+                    "feePayer": wallet,
+                    "nativeTransfers": [{"fromUserAccount": mother_funder, "toUserAccount": wallet, "amount": 20_000_000}],
+                }
+            ]
+
+        eng = AlphaGateEngines(
+            self.settings,
+            self.store,
+            rpc_client=_ForensicRPC(),
+            market_fetcher=_mock_market_fetcher,
+            swap_builder=_mock_swap_builder,
+            quote_fetcher=_mock_quote_fetcher,
+            helius_tx_fetcher=_fake_helius_txs,
+        )
+        prev = eng.quick_risk_preview(mint_x, lang="zh-TW")
+        # 52% LP pool is excluded from non-LP whale concentration (4 + 3.5 + 3 = 10.5%)
+        self.assertAlmostEqual(prev["top10_whales_pct"], 10.5, places=2)
+        self.assertAlmostEqual(prev["lp_locked_pct"], 52.0, places=2)
+        self.assertNotIn("whale_concentration_high", prev["risk_flag_keys"])
+        # 3 low-SOL (<0.08 SOL) EOA burners holding >= 1% trigger burner_cluster_suspected!
+        self.assertIn("burner_cluster_suspected", prev["risk_flag_keys"])
+
+        dos = eng.full_trap_dossier(mint_x, lang="zh-TW")
+        self.assertTrue(dos["insider_forensics"]["shared_funder_detected"])
+        self.assertIn("shared_funder_cluster", dos["risk_flag_keys"])
+        self.assertEqual(dos["top10_whales"][0]["entity_label"], "PumpSwap AMM LP")
+        self.assertEqual(dos["top10_whales"][1]["funded_by"], mother_funder)
+
+    def test_23_partner_affiliate_links_and_tg_group_setref_revshare(self) -> None:
+        from alphagate.public_tg_bot import PublicTelegramCheckBot
+
+        self.settings.gmgn_ref_code = "agmain"
+        self.settings.trojan_ref_code = "r-agtrojan"
+        bonk_mint = KNOWN_TOKENS["BONK"]["mint"]
+
+        rep = self.engines.quick_risk_preview("BONK", lang="zh-TW")
+        pl = rep["partner_links"]
+        self.assertEqual(pl["gmgn_web_url"], f"https://gmgn.ai/sol/token/agmain_{bonk_mint}")
+        self.assertTrue(pl["trojan_tg_url"].startswith("https://t.me/solana_trojanbot?start=r-agtrojan-"))
+        self.assertLessEqual(len(pl["trojan_tg_url"].split("start=", 1)[1]), 64)
+
+        sent: list[tuple[Any, str, Any]] = []
+        is_admin = False
+        bot = PublicTelegramCheckBot(
+            self.settings,
+            self.engines,
+            sender_fn=lambda cid, txt, mk: (sent.append((cid, txt, mk)) or True),
+            store=self.store,
+            admin_checker_fn=lambda cid, uid: is_admin,
+        )
+
+        # Non-admin cannot setref in group
+        r_deny = bot.handle_update(
+            {"message": {"message_id": 10, "chat": {"id": -100999, "type": "supergroup"}, "from": {"id": 42}, "text": "/setref gmgn=grp123"}}
+        )
+        self.assertEqual(r_deny["action"], "setref_denied")
+
+        # Group admin sets both gmgn and trojan -> 50/50 split alternates by message_id parity
+        is_admin = True
+        r_ok = bot.handle_update(
+            {"message": {"message_id": 11, "chat": {"id": -100999, "type": "supergroup"}, "from": {"id": 77}, "text": "/setref gmgn=grpGMGN trojan=grpTROJ"}}
+        )
+        self.assertEqual(r_ok["action"], "setref_saved")
+
+        sent.clear()
+        bot.handle_update(
+            {"message": {"message_id": 12, "chat": {"id": -100999, "type": "supergroup"}, "from": {"id": 88, "language_code": "zh-HK"}, "text": f"Check {bonk_mint}"}}
+        )
+        kb_even = json.dumps(sent[-1][2])
+        self.assertIn("grpGMGN_", kb_even)
+        self.assertIn("r-agtrojan-", kb_even)
+
+        sent.clear()
+        bot.handle_update(
+            {"message": {"message_id": 13, "chat": {"id": -100999, "type": "supergroup"}, "from": {"id": 88, "language_code": "zh-HK"}, "text": f"Check {bonk_mint}"}}
+        )
+        kb_odd = json.dumps(sent[-1][2])
+        self.assertIn("agmain_", kb_odd)
+        self.assertIn("r-grpTROJ-", kb_odd)
+
+    def test_24_ata_derivation_wsol_init_endpoint_and_api_storefront(self) -> None:
+        from alphagate.solana_pay import derive_associated_token_address
+
+        # Verified against live Solana Mainnet merchant USDC ATA
+        derived = derive_associated_token_address(
+            "8driCdnn9QPkdvXUuUoW4sQpFv8uhs2wMWv5xWjCwpTq",
+            "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        )
+        self.assertEqual(derived, "Ep4jXoygLPeFLtdQyNoVK5Ug4de9Jq1ijgfJhsuukYyN")
+
+        # When WSOL ATA does not exist yet, /api/pay/build-wsol-ata-tx returns unsigned CreateIdempotent tx
+        orig_find = self.rpc.find_token_account
+        self.rpc.find_token_account = lambda owner, mint: None  # type: ignore[assignment]
+        try:
+            st, _, raw = self._req("/api/pay/build-wsol-ata-tx", method="POST", body={"payer": TEST_PAYER})
+            self.assertEqual(st, 200)
+            res = json.loads(raw)
+            self.assertFalse(res["already_initialized"])
+            self.assertTrue(res["transaction"])
+            self.assertEqual(res["wsol_ata"], derive_associated_token_address(TEST_MERCHANT, KNOWN_TOKENS["SOL"]["mint"]))
+        finally:
+            self.rpc.find_token_account = orig_find  # type: ignore[assignment]
+
+        # Storefront index.html exposes the Developer API Key & x402 modal
+        st_idx, _, raw_idx = self._req("/")
+        self.assertEqual(st_idx, 200)
+        html_s = raw_idx.decode("utf-8")
+        self.assertIn("api-storefront-modal", html_s)
+        self.assertIn("btn-open-api-modal", html_s)
 
 
 if __name__ == "__main__":
