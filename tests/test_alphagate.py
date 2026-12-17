@@ -1617,6 +1617,53 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertIn(".share-preview-box", css_txt)
         self.assertIn(".x-card-btn", css_txt)
 
+    def test_32_copycat_impersonator_dead_pool_and_dollar_ticker_resolution(self) -> None:
+        # 1. Leading $ ticker query resolves cleanly
+        st_sym, _, raw_sym = self._req("/api/free/quick-audit?token=%24BONK&lang=zh-TW")
+        self.assertEqual(st_sym, 200)
+        self.assertEqual(json.loads(raw_sym)["symbol"], "BONK")
+
+        # 2. Seed canonical AgenC + fake micro-pool AGENC (3Crcy9aon...)
+        canon_mint = "5yC9BM8KUsJTPbWPLfA2N8qH1s9V8DQ3Vcw1G6Jdpump"
+        fake_mint = "3Crcy9aonL9pnu7TULJfzAzLwANcQkw3wiqyLAXMr9zV"
+        self.store.upsert_discovered_tokens(
+            [
+                {
+                    "mint": canon_mint,
+                    "symbol": "AgenC",
+                    "name": "AgenC",
+                    "price_usd": 0.0032,
+                    "tvl_usd": 223600.0,
+                    "volume_24h_usd": 4970000.0,
+                }
+            ]
+        )
+        self.store.cache_set(
+            f"pool:{fake_mint}",
+            {
+                "symbol": "AGENC",
+                "name": "AgenC Capital",
+                "price_usd": 0.000011,
+                "tvl_usd": 22380.0,
+                "volume_24h_usd": 805.0,
+                "buys_24h": 8,
+                "sells_24h": 6,
+                "pool_address": "PoolFake111",
+                "data_source": "live",
+            },
+            ttl_sec=60.0,
+        )
+
+        st_fk, _, raw_fk = self._req(f"/api/free/quick-audit?token={fake_mint}&lang=zh-TW")
+        self.assertEqual(st_fk, 200)
+        rep = json.loads(raw_fk)
+        self.assertEqual(rep["risk_flag_keys"][0], "copycat_impersonator")
+        self.assertIn("dead_illiquid_pool", rep["risk_flag_keys"])
+        self.assertIn("high_exit_slippage", rep["risk_flag_keys"])
+        self.assertLessEqual(rep["safety_score"], 35)
+        self.assertEqual(rep["swap_guard"], "BLOCK")
+        self.assertEqual(rep["canonical_token"]["mint"], canon_mint)
+
 
 if __name__ == "__main__":
     unittest.main()

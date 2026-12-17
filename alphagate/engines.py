@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import ssl
 import time
 import urllib.error
@@ -92,7 +93,13 @@ class AlphaGateEngines:
         self._ctx = _ssl_context()
 
     def resolve_token(self, token_query: str) -> tuple[str, str, dict[str, Any]]:
-        q = (token_query or "BONK").strip()
+        raw_q = (token_query or "BONK").strip()
+        if "/" in raw_q or " " in raw_q:
+            for cand in re.findall(r"[1-9A-HJ-NP-Za-km-z]{32,44}", raw_q):
+                if is_valid_solana_address(cand):
+                    raw_q = cand
+                    break
+        q = raw_q.lstrip("$").strip() if raw_q.startswith("$") and len(raw_q) > 1 else raw_q
         upper = q.upper()
         if upper in KNOWN_TOKENS:
             meta = KNOWN_TOKENS[upper]
@@ -452,6 +459,53 @@ class AlphaGateEngines:
         self.store.cache_set(cache_key, result, ttl)
         return result
 
+    def _detect_canonical_impersonation(
+        self,
+        mint: str,
+        symbol: str,
+        tvl: float,
+        vol24: float,
+    ) -> dict[str, Any] | None:
+        """Detect micro-pool copycats impersonating an established or high-liquidity trending Solana ticker."""
+        sym_clean = (symbol or "").strip()
+        if not mint or not sym_clean or mint in MINT_TO_META or tvl >= 500_000.0:
+            return None
+        cand: dict[str, Any] | None = None
+        known = KNOWN_TOKENS.get(sym_clean.upper())
+        if known and known["mint"] != mint:
+            cand = {
+                "mint": known["mint"],
+                "symbol": known["symbol"],
+                "name": known["name"],
+                "tvl_usd": float(known.get("tvl") or 0.0),
+                "volume_24h_usd": float(known.get("tvl") or 0.0) * 0.5,
+            }
+        else:
+            disc = self.store.find_discovered_token(sym_clean)
+            if disc and str(disc.get("mint") or "") != mint:
+                cand = {
+                    "mint": str(disc["mint"]),
+                    "symbol": str(disc.get("symbol") or sym_clean),
+                    "name": str(disc.get("name") or sym_clean),
+                    "tvl_usd": _safe_float(disc.get("tvl_usd")),
+                    "volume_24h_usd": _safe_float(disc.get("volume_24h_usd")),
+                }
+        if not cand:
+            return None
+        c_tvl = _safe_float(cand.get("tvl_usd"))
+        c_vol = _safe_float(cand.get("volume_24h_usd"))
+        if (c_tvl >= 50_000.0 and c_tvl >= max(tvl, 1.0) * 5.0) or (
+            c_vol >= 250_000.0 and c_vol >= max(vol24, 1.0) * 20.0
+        ):
+            return {
+                "mint": cand["mint"],
+                "symbol": cand["symbol"],
+                "name": cand["name"],
+                "tvl_usd": round(c_tvl, 2),
+                "volume_24h_usd": round(c_vol, 2),
+            }
+        return None
+
     def _compute_core_audit(self, token_query: str, trade_size_usd: float = 5000.0, lang: str = "en") -> dict[str, Any]:
         mint, symbol, meta = self.resolve_token(token_query)
         snap = self._fetch_pool_snapshot(mint, meta)
@@ -488,6 +542,7 @@ class AlphaGateEngines:
         flags: list[str] = []
         penalty = 0
         critical_block = False
+        canonical_token: dict[str, Any] | None = None
 
         if mint_ok:
             if "permanentDelegate" in exts:
@@ -512,6 +567,16 @@ class AlphaGateEngines:
                 penalty += 10
         else:
             flags.append("onchain_unverified")
+
+        if market_ok:
+            canonical_token = self._detect_canonical_impersonation(mint, symbol, tvl, vol24)
+            if canonical_token is not None:
+                flags.append("copycat_impersonator")
+                penalty += 28
+            if mint not in MINT_TO_META and ((vol24 < 2500.0 and tvl < 100_000.0) or tvl < 8000.0):
+                flags.append("dead_illiquid_pool")
+                penalty += 22
+
         if wash_flag:
             flags.append("wash_volume_anomaly")
             penalty += 20
@@ -528,7 +593,7 @@ class AlphaGateEngines:
             flags.append("market_data_unverified")
         elif est_slippage_bps is not None and est_slippage_bps >= 350.0:
             flags.append("high_exit_slippage")
-            penalty += 15
+            penalty += 25 if est_slippage_bps >= 3000.0 else 15
 
         safety_score = max(0, min(100, 100 - penalty))
         if not mint_ok:
@@ -580,6 +645,7 @@ class AlphaGateEngines:
             "lp_locked_pct": float(rpc.get("lp_locked_pct") or 0.0),
             "burner_whale_count": int(rpc.get("burner_whale_count") or 0),
             "bundler_host": rpc.get("bundler_host"),
+            "canonical_token": canonical_token,
             "trade_size_usd": trade_size_usd,
             "est_exit_slippage_bps": est_slippage_bps,
             "kyle_lambda_bps_per_1k": kyle_lambda_bps_per_1k,
@@ -795,6 +861,20 @@ class AlphaGateEngines:
         )
 
         sol_px = max(5.0, self.get_sol_price_usd())
+        ct = core.get("canonical_token")
+        safe_alts = self.pick_safe_alternatives(core["mint"], limit=3)
+        if isinstance(ct, dict) and ct.get("mint"):
+            canon_alt = {
+                "mint": ct["mint"],
+                "symbol": ct["symbol"],
+                "name": ct["name"],
+                "tvl_usd": ct["tvl_usd"],
+                "volume_24h_usd": ct["volume_24h_usd"],
+                "verification": "canonical_original",
+                "est_safety_score": 85,
+            }
+            safe_alts = [canon_alt, *[a for a in safe_alts if a.get("mint") != ct["mint"]]][:3]
+
         preview = {
             "tier": "free_full_report",
             "lang": norm_lang,
@@ -818,6 +898,7 @@ class AlphaGateEngines:
             "lp_locked_pct": core.get("lp_locked_pct", 0.0),
             "burner_whale_count": core.get("burner_whale_count", 0),
             "bundler_host": core.get("bundler_host"),
+            "canonical_token": ct,
             "est_exit_slippage_bps": core["est_exit_slippage_bps"],
             "kyle_lambda_bps_per_1k": core["kyle_lambda_bps_per_1k"],
             "risk_flag_keys": core["risk_flag_keys"],
@@ -834,7 +915,7 @@ class AlphaGateEngines:
             "seo_report_url": f"{base}/report/{norm_lang}/{core['symbol']}",
             "monetized_swap": monetized_swap,
             "partner_links": build_partner_trade_links(self.settings, core["mint"]),
-            "safe_alternatives": self.pick_safe_alternatives(core["mint"], limit=3),
+            "safe_alternatives": safe_alts,
             "data_source": core["data_source"],
         }
         preview["localized_summary"] = localize_audit_summary(preview, norm_lang)

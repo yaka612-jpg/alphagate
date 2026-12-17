@@ -109,6 +109,8 @@ _X_RISK_NOTES: dict[str, tuple[str, str, str]] = {
     "burner_cluster_suspected": ("Split burner cluster", "疑似分倉老鼠倉", "세력 분산지갑 의심"),
     "shared_funder_cluster": ("Bundled insiders", "同源母錢包老鼠倉", "동일 자금원 번들"),
     "bundler_launcher_detected": ("Bundler launch tool", "批量發幣工具生成", "번들러 발행 도구"),
+    "copycat_impersonator": ("Copycat ticker trap", "疑似同名仿盤假幣", "사칭 모방 코인 주의"),
+    "dead_illiquid_pool": ("Dead illiquid pool", "極低成交死池", "거래실종 데드풀"),
     "ALLOW": ("Clean on-chain", "暫無高危陷阱", "온체인 안전"),
     "WARN": ("Caution flags", "中度風險留意", "리스크 주의"),
     "BLOCK": ("High risk trap", "極高危勿亂衝", "고위험 스캠"),

@@ -105,6 +105,12 @@ def format_tg_report_card(
     else:
         lines.append("")
         lines.append(ui["no_traps_msg"])
+    canon = rep.get("canonical_token")
+    if isinstance(canon, dict) and canon.get("mint"):
+        lines.append("")
+        lines.append(
+            f"🚨 Real ${canon['symbol']} (TVL {_fmt_usd(canon.get('tvl_usd', 0))} · 24h Vol {_fmt_usd(canon.get('volume_24h_usd', 0))}):\n{canon['mint']}"
+        )
     lines.append("")
     lines.append("NFA / DYOR · 0.5% platform fee on AlphaGate swaps")
 
@@ -128,6 +134,16 @@ def format_tg_report_card(
     rows_kb: list[list[dict[str, str]]] = [
         [{"text": f"👻 Phantom App ({sym})", "url": phantom_url}],
     ]
+    if isinstance(canon, dict) and canon.get("mint"):
+        rows_kb.insert(
+            0,
+            [
+                {
+                    "text": f"✅ Check Real ${canon['symbol']} ({_fmt_usd(canon.get('tvl_usd', 0))} TVL)",
+                    "url": f"{base}/{norm}?token={urllib.parse.quote(str(canon['mint']))}",
+                }
+            ],
+        )
     if guard != "BLOCK":
         rows_kb.append(
             [

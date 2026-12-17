@@ -674,14 +674,22 @@
         : `${data.top10_whales_pct}%`;
       const slipShort = data.est_exit_slippage_bps == null ? "N/A" : `${(Number(data.est_exit_slippage_bps) / 100).toFixed(2)}%`;
       const flagsList = Array.isArray(data.localized_flags) ? data.localized_flags : [];
-      const headlineNote = flagsList.length
-        ? shortFlagHeadline(flagsList[0])
-        : copyByLang({
-            "zh-TW": "無沒收/隱藏稅/增發陷阱",
-            "zh-CN": "无没收/隐藏税/增发陷阱",
-            ko: "회수/숨은세금/민트 위험 없음",
-            en: "No critical seizure/tax/mint traps",
-          });
+      const canonObj = data.canonical_token && data.canonical_token.mint ? data.canonical_token : null;
+      const headlineNote = canonObj
+        ? copyByLang({
+            "zh-TW": `疑似同名仿盤(正牌24h量${fmtUsd(canonObj.volume_24h_usd)})`,
+            "zh-CN": `疑似同名仿盘(正牌24h量${fmtUsd(canonObj.volume_24h_usd)})`,
+            ko: `동명 사칭 주의(정품 24h ${fmtUsd(canonObj.volume_24h_usd)})`,
+            en: `Copycat ticker (real 24h vol ${fmtUsd(canonObj.volume_24h_usd)})`,
+          })
+        : (flagsList.length
+            ? shortFlagHeadline(flagsList[0])
+            : copyByLang({
+                "zh-TW": "無沒收/隱藏稅/增發陷阱",
+                "zh-CN": "无没收/隐藏税/增发陷阱",
+                ko: "회수/숨은세금/민트 위험 없음",
+                en: "No critical seizure/tax/mint traps",
+              }));
       const langPrefix = currentLang === "en" ? "" : `/${currentLang}`;
       const shareUrl = `${window.location.origin}${langPrefix}?token=${encodeURIComponent(data.mint)}`;
       return {
@@ -789,6 +797,17 @@
       const flagsBullets = c.flagsList.length
         ? "\n" + c.flagsList.slice(0, 3).map((f) => `• ${String(f).replace(/^[⚠️🚨\s]+/, "").trim()}`).join("\n")
         : "";
+      const canonObj = data.canonical_token && data.canonical_token.mint ? data.canonical_token : null;
+      const canonLines = canonObj
+        ? [
+            copyByLang({
+              "zh-TW": `🚨 正牌 $${canonObj.symbol} 對照：池深 ${fmtUsd(canonObj.tvl_usd)} · 24h 量 ${fmtUsd(canonObj.volume_24h_usd)}\n正牌 CA：${canonObj.mint}`,
+              "zh-CN": `🚨 正牌 $${canonObj.symbol} 对照：池深 ${fmtUsd(canonObj.tvl_usd)} · 24h 量 ${fmtUsd(canonObj.volume_24h_usd)}\n正牌 CA：${canonObj.mint}`,
+              ko: `🚨 정품 $${canonObj.symbol} 비교: TVL ${fmtUsd(canonObj.tvl_usd)} · 24h ${fmtUsd(canonObj.volume_24h_usd)}\n정품 CA: ${canonObj.mint}`,
+              en: `🚨 Real $${canonObj.symbol}: TVL ${fmtUsd(canonObj.tvl_usd)} · 24h Vol ${fmtUsd(canonObj.volume_24h_usd)}\nReal CA: ${canonObj.mint}`,
+            }),
+          ]
+        : [];
       const permLines = heliusLine ? [heliusLine] : [];
 
       if (currentLang === "zh-TW") {
@@ -810,6 +829,7 @@
           ...permLines,
           "",
           `${flagsSectionTitle}${flagsBullets}`,
+          ...canonLines,
           "",
           "📋 合約地址 (CA)：",
           `${data.mint}`,
@@ -838,6 +858,7 @@
           ...permLines,
           "",
           `${flagsSectionTitle}${flagsBullets}`,
+          ...canonLines,
           "",
           "📋 合约地址 (CA)：",
           `${data.mint}`,
@@ -866,6 +887,7 @@
           ...permLines,
           "",
           `${flagsSectionTitle}${flagsBullets}`,
+          ...canonLines,
           "",
           "📋 컨트랙트 주소 (CA):",
           `${data.mint}`,
@@ -969,6 +991,34 @@
       `
       : "";
 
+    const canon = data.canonical_token && data.canonical_token.mint ? data.canonical_token : null;
+    const copycatBanner = canon
+      ? `
+        <div class="sub-card" id="copycat-alert-banner" style="border-color:rgba(239,68,68,0.75);background:rgba(127,29,29,0.25);margin-bottom:12px;padding:12px 14px">
+          <div style="font-weight:800;color:#fecaca;margin-bottom:4px">${esc(copyByLang({
+            "zh-TW": `🚨 疑似同名仿盤／蹭熱度假幣！正牌 $${canon.symbol} 成交量高出數十倍`,
+            "zh-CN": `🚨 疑似同名仿盘／蹭热度假币！正牌 $${canon.symbol} 成交量高出数十倍`,
+            ko: `🚨 동명 사칭/모방 코인 주의! 정품 $${canon.symbol} 유동성이 훨씬 큽니다`,
+            en: `🚨 Suspected Copycat Ticker! A much larger canonical $${canon.symbol} pool exists`,
+          }))}</div>
+          <div style="font-size:0.82rem;color:#fca5a5;margin-bottom:8px">
+            ${esc(copyByLang({
+              "zh-TW": `正牌 $${canon.symbol}：池深 ${fmtUsd(canon.tvl_usd)} · 24h 成交 ${fmtUsd(canon.volume_24h_usd)} · CA ${String(canon.mint).slice(0, 6)}...${String(canon.mint).slice(-4)}`,
+              "zh-CN": `正牌 $${canon.symbol}：池深 ${fmtUsd(canon.tvl_usd)} · 24h 成交 ${fmtUsd(canon.volume_24h_usd)} · CA ${String(canon.mint).slice(0, 6)}...${String(canon.mint).slice(-4)}`,
+              ko: `정품 $${canon.symbol}: TVL ${fmtUsd(canon.tvl_usd)} · 24h 거래량 ${fmtUsd(canon.volume_24h_usd)} · CA ${String(canon.mint).slice(0, 6)}...${String(canon.mint).slice(-4)}`,
+              en: `Canonical $${canon.symbol}: TVL ${fmtUsd(canon.tvl_usd)} · 24h Vol ${fmtUsd(canon.volume_24h_usd)} · CA ${String(canon.mint).slice(0, 6)}...${String(canon.mint).slice(-4)}`,
+            }))}
+          </div>
+          <button type="button" class="btn primary small" id="btn-switch-canonical">🔎 ${esc(copyByLang({
+            "zh-TW": `一鍵切換查看正牌 $${canon.symbol} →`,
+            "zh-CN": `一键切换查看正牌 $${canon.symbol} →`,
+            ko: `정품 $${canon.symbol} 리포트 바로 보기 →`,
+            en: `View Real Canonical $${canon.symbol} →`,
+          }))}</button>
+        </div>
+      `
+      : "";
+
     box.classList.add("review-host");
     box.innerHTML = `
       <div class="review-swap-grid">
@@ -996,6 +1046,7 @@
           </div>
           <div id="share-card-preview" class="share-preview-box hidden"></div>
 
+          ${copycatBanner}
           ${dqBanner}
           <div class="metrics-3">
             <div class="metric-box"><small>${esc(uiStrings?.lbl_price || "Price")}</small><strong>${priceTxt}</strong></div>
@@ -1045,6 +1096,17 @@
         </div>
       </div>
     `;
+
+    // 1-Click Switch to Canonical Original Token
+    if ($("btn-switch-canonical") && canon) {
+      $("btn-switch-canonical").onclick = () => {
+        $("token-input").value = canon.mint;
+        activeTokenMint = canon.mint;
+        renderSpotlightChips(spotlightList, canon.mint);
+        runQuickAudit(canon.mint, false);
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      };
+    }
 
     // 1-Click Copy Mint
     $("btn-copy-mint").onclick = async (ev) => {
