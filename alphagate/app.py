@@ -275,7 +275,127 @@ def make_handler(app: AlphaGateApp):
                             {"path": "/api/pro/clmm-range", "method": "GET", "priceUsdc": s.x402_price_alpha_usdc, "description": "7-width CLMM optimal LP range & 7d survival frontier", "accepts": clmm_chal["accepts"]},
                         ],
                         "resources": [dos_chal, clmm_chal],
+                        "openapiUrl": f"{s.public_base_url}/openapi.json",
                         "mcpEndpoint": f"{s.public_base_url}/mcp",
+                    },
+                )
+                return
+
+            if path in ("/openapi.json", "/.well-known/openapi.json"):
+                s = app.settings
+                self._send_json(
+                    200,
+                    {
+                        "openapi": "3.1.0",
+                        "info": {
+                            "title": "AlphaGate Solana Risk & x402 Forensics API",
+                            "version": "1.0.0",
+                            "description": "8-Language Solana Token-2022 Risk Guard, Helius Insider Bundle Forensics, Live Jupiter Exit Ladder & CLMM Optimizer via x402 V2 (PayAI gasless facilitator supported).",
+                        },
+                        "servers": [{"url": s.public_base_url}],
+                        "paths": {
+                            "/api/pro/dossier": {
+                                "get": {
+                                    "summary": "Full Token-2022, LP-vs-EOA Whale & Helius Insider Bundle Forensics Dossier",
+                                    "description": "Returns non-LP top-10 holders, Helius shared-funder bundle detection, and 4-tier ($500-$10K) live Jupiter sell exit ladder.",
+                                    "parameters": [
+                                        {
+                                            "name": "token",
+                                            "in": "query",
+                                            "required": True,
+                                            "description": "Solana token symbol or Mint address",
+                                            "schema": {"type": "string"},
+                                            "example": "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+                                        },
+                                        {
+                                            "name": "size_usd",
+                                            "in": "query",
+                                            "required": False,
+                                            "description": "Simulated exit trade size in USD",
+                                            "schema": {"type": "number"},
+                                            "example": 5000,
+                                        },
+                                        {
+                                            "name": "lang",
+                                            "in": "query",
+                                            "required": False,
+                                            "schema": {"type": "string", "enum": list(SUPPORTED_LANGS)},
+                                            "example": "en",
+                                        },
+                                    ],
+                                    "x-payment-info": {
+                                        "protocols": ["x402"],
+                                        "price": f"${s.x402_price_dossier_usdc:.2f}",
+                                        "network": s.x402_caip2_network,
+                                        "currency": "USDC",
+                                        "payTo": s.effective_merchant_wallet,
+                                    },
+                                    "responses": {
+                                        "200": {"description": "Full Solana token risk dossier JSON"},
+                                        "402": {"description": "Payment Required (x402 V2 challenge)"},
+                                    },
+                                }
+                            },
+                            "/api/pro/clmm-range": {
+                                "get": {
+                                    "summary": "7-Width CLMM Optimal LP Range & 7-Day Survival Frontier",
+                                    "description": "Calculates optimal concentrated liquidity ranges and 7-day out-of-range survival probabilities.",
+                                    "parameters": [
+                                        {
+                                            "name": "token",
+                                            "in": "query",
+                                            "required": True,
+                                            "description": "Solana token symbol or Mint address",
+                                            "schema": {"type": "string"},
+                                            "example": "SOL",
+                                        },
+                                        {
+                                            "name": "capital_usd",
+                                            "in": "query",
+                                            "required": False,
+                                            "schema": {"type": "number"},
+                                            "example": 2000,
+                                        },
+                                        {
+                                            "name": "lang",
+                                            "in": "query",
+                                            "required": False,
+                                            "schema": {"type": "string", "enum": list(SUPPORTED_LANGS)},
+                                            "example": "en",
+                                        },
+                                    ],
+                                    "x-payment-info": {
+                                        "protocols": ["x402"],
+                                        "price": f"${s.x402_price_alpha_usdc:.2f}",
+                                        "network": s.x402_caip2_network,
+                                        "currency": "USDC",
+                                        "payTo": s.effective_merchant_wallet,
+                                    },
+                                    "responses": {
+                                        "200": {"description": "CLMM LP range optimization JSON"},
+                                        "402": {"description": "Payment Required (x402 V2 challenge)"},
+                                    },
+                                }
+                            },
+                            "/api/free/quick-audit": {
+                                "get": {
+                                    "summary": "Free 6-Point Solana Token Safety Preview",
+                                    "security": [],
+                                    "parameters": [
+                                        {
+                                            "name": "token",
+                                            "in": "query",
+                                            "required": False,
+                                            "schema": {"type": "string"},
+                                            "example": "BONK",
+                                        }
+                                    ],
+                                    "responses": {
+                                        "200": {"description": "Free 6-point safety audit JSON"},
+                                    },
+                                }
+                            },
+                        },
                     },
                 )
                 return

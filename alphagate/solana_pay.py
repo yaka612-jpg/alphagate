@@ -729,6 +729,53 @@ def build_x402_challenge(
     }
     resource_url = f"{settings.public_base_url}{resource_path}"
     fee_payer = settings.effective_x402_fee_payer
+    if "/clmm-range" in resource_path:
+        query_example = {"token": "SOL", "capital_usd": "2000", "lang": lang}
+        query_props = {
+            "token": {"type": "string", "description": "Solana token symbol or mint"},
+            "capital_usd": {"type": "string", "description": "LP capital in USD"},
+            "lang": {"type": "string"},
+        }
+        req_keys = ["token"]
+        out_example: dict[str, Any] = {"symbol": "SOL", "optimal_range_pct": 12.0, "survival_prob_7d": 0.78}
+    else:
+        query_example = {"token": "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263", "lang": lang}
+        query_props = {
+            "token": {"type": "string", "description": "Solana token symbol or Mint address"},
+            "size_usd": {"type": "string", "description": "Simulated exit size in USD"},
+            "lang": {"type": "string"},
+        }
+        req_keys = ["token"]
+        out_example = {"symbol": "BONK", "safety_score": 88, "swap_guard": "ALLOW", "top10_whales_pct": 18.2}
+
+    bazaar_ext = {
+        "bazaar": {
+            "info": {
+                "input": {"type": "http", "method": "GET", "queryParams": query_example},
+                "output": {"type": "json", "example": out_example},
+            },
+            "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                    "input": {
+                        "type": "object",
+                        "properties": {
+                            "type": {"type": "string", "const": "http"},
+                            "method": {"type": "string", "enum": ["GET"]},
+                            "queryParams": {
+                                "type": "object",
+                                "properties": query_props,
+                                "required": req_keys,
+                            },
+                        },
+                        "required": ["type", "method", "queryParams"],
+                    }
+                },
+            },
+        }
+    }
+
     return {
         "x402Version": 2,
         "error": err_msg,
@@ -738,6 +785,7 @@ def build_x402_challenge(
             "description": description,
             "mimeType": "application/json",
         },
+        "extensions": bazaar_ext,
         "accepts": [
             {
                 "scheme": "exact",

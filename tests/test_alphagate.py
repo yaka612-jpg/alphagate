@@ -1369,6 +1369,21 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertIn("MetaMask", js_txt)
         self.assertIn("encodeBase58", js_txt)
 
+    def test_26_openapi_and_bazaar_discovery_schema(self) -> None:
+        st_oa, _, raw_oa = self._req("/openapi.json")
+        self.assertEqual(st_oa, 200)
+        oa = json.loads(raw_oa)
+        self.assertEqual(oa["openapi"], "3.1.0")
+        self.assertIn("/api/pro/dossier", oa["paths"])
+        self.assertIn("x-payment-info", oa["paths"]["/api/pro/dossier"]["get"])
+
+        st_402, _, raw_402 = self._req("/api/pro/dossier?token=BONK")
+        self.assertEqual(st_402, 402)
+        chal = json.loads(raw_402)
+        self.assertIn("extensions", chal)
+        self.assertIn("bazaar", chal["extensions"])
+        self.assertIn("schema", chal["extensions"]["bazaar"])
+
 
 if __name__ == "__main__":
     unittest.main()
