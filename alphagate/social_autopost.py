@@ -600,9 +600,14 @@ def start_social_autoposter(poster: SocialAutoPoster, interval_sec: int = 7200) 
         time.sleep(25.0)
         while True:
             try:
-                poster.post_next_spotlight()
-            except Exception:
-                pass
+                res = poster.post_next_spotlight()
+                print(
+                    f"[autopost] posted={res.get('posted')} symbol={res.get('symbol')} "
+                    f"x_ok={res.get('x_ok')} tg_ok={res.get('tg_ok')} reason={res.get('reason', '')}",
+                    flush=True,
+                )
+            except Exception as exc:
+                print(f"[autopost] error={exc}", flush=True)
             time.sleep(float(sleep_sec))
 
     t = threading.Thread(target=_loop, name="alphagate-social-autopost", daemon=True)

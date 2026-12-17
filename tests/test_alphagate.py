@@ -1597,6 +1597,26 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertTrue(res_b2["eligible"])
         self.assertGreaterEqual(res_b2["safety_score"], 70)
 
+    def test_31_dual_x_and_tg_safety_card_formatter_ui(self) -> None:
+        st_js, _, raw_js = self._req("/static/app.js")
+        self.assertEqual(st_js, 200)
+        js_txt = raw_js.decode("utf-8")
+        for needle in (
+            "buildXSafetyCard",
+            "buildTgSafetyCard",
+            "btn-share-x",
+            "btn-share-card",
+            "share-card-preview",
+            "xWeightedLen",
+        ):
+            self.assertIn(needle, js_txt)
+
+        st_css, _, raw_css = self._req("/static/styles.css")
+        self.assertEqual(st_css, 200)
+        css_txt = raw_css.decode("utf-8")
+        self.assertIn(".share-preview-box", css_txt)
+        self.assertIn(".x-card-btn", css_txt)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -600,9 +600,15 @@
     const washStatus = !dq.market_verified ? unvLbl : (data.wash_trade_flag ? (uiStrings?.status_warn || "⚠️ Suspicious") : (uiStrings?.status_clean || "✅ Clean"));
     const slipTxt = data.est_exit_slippage_bps == null ? unvLbl : `${(Number(data.est_exit_slippage_bps) / 100).toFixed(2)}%`;
     const lpLockedPct = Number(data.lp_locked_pct || 0);
+    const lpExclText = copyByLang({
+      "zh-TW": `已扣 ${lpLockedPct.toFixed(0)}% LP`,
+      "zh-CN": `已扣 ${lpLockedPct.toFixed(0)}% LP`,
+      ko: `LP ${lpLockedPct.toFixed(0)}% 제외`,
+      en: `excl. ${lpLockedPct.toFixed(0)}% LP`,
+    });
     const whalesTxt = data.top10_whales_pct == null
       ? (dq.whales_verified ? "N/A" : unvLbl)
-      : (lpLockedPct >= 1 ? `${data.top10_whales_pct}% (excl. ${lpLockedPct.toFixed(0)}% LP)` : `${data.top10_whales_pct}%`);
+      : (lpLockedPct >= 1 ? `${data.top10_whales_pct}% (${lpExclText})` : `${data.top10_whales_pct}%`);
     const programTxt = dq.mint_verified ? (data.token_program || "spl-token") : unvLbl;
     const priceTxt = dq.market_verified ? fmtPrice(data.price_usd) : esc(unvLbl);
     const tvlTxt = dq.market_verified ? fmtUsd(data.tvl_usd) : esc(unvLbl);
@@ -621,7 +627,281 @@
 
     const buyTabLbl = (uiStrings?.tab_buy_tpl || "🟢 Buy {symbol}").replace("{symbol}", data.symbol);
     const sellTabLbl = uiStrings?.tab_sell_tpl || "🏃 Sell / Exit";
-    const shareBtnLbl = uiStrings?.btn_share_report || "📋 Copy Safety Card (TG/X)";
+    const shareXBtnLbl = copyByLang({
+      "zh-TW": "𝕏 複製 X 回覆卡",
+      "zh-CN": "𝕏 复制 X 回复卡",
+      ko: "𝕏 X 답글 카드 복사",
+      en: "𝕏 Copy X Card",
+    });
+    const shareBtnLbl = copyByLang({
+      "zh-TW": "📋 複製 TG 防伏卡",
+      "zh-CN": "📋 复制 TG 防坑卡",
+      ko: "📋 TG 리포트 복사",
+      en: uiStrings?.btn_share_report || "📋 Copy TG Card",
+    });
+
+    function xWeightedLen(str) {
+      let total = 0;
+      for (const ch of String(str || "")) {
+        const cp = ch.codePointAt(0) || 0;
+        total += cp <= 0x024f ? 1 : 2;
+      }
+      return total;
+    }
+
+    function shortFlagHeadline(rawFlag) {
+      let s = String(rawFlag || "").replace(/^[⚠️🚨✅\s]+/, "").trim();
+      s = s.split(/[（(。]| — /)[0].trim();
+      if (s.length > 26) s = s.slice(0, 25).trim() + "…";
+      return s;
+    }
+
+    function buildShareCtx() {
+      const emoji = guard === "ALLOW" ? "🟢" : (guard === "WARN" ? "⚠️" : "🚨");
+      const shortVerdict = copyByLang({
+        "zh-TW": guard === "ALLOW" ? "暫無高危" : (guard === "WARN" ? "中度留意" : "高危勿衝"),
+        "zh-CN": guard === "ALLOW" ? "暂无高危" : (guard === "WARN" ? "中度留意" : "高危勿冲"),
+        ko: guard === "ALLOW" ? "안전" : (guard === "WARN" ? "주의" : "고위험"),
+        en: guard,
+      });
+      const priceRaw = dq.market_verified ? fmtPrice(data.price_usd) : unvLbl;
+      const tvlRaw = dq.market_verified ? fmtUsd(data.tvl_usd) : unvLbl;
+      const volRaw = dq.market_verified ? fmtUsd(data.volume_24h_usd) : unvLbl;
+      const mintShort = !dq.mint_verified ? "N/A" : (data.mint_authority ? "⚠️" : "✅");
+      const freezeShort = !dq.mint_verified ? "N/A" : (data.freeze_authority ? "⚠️" : "✅");
+      const whalesShort = data.top10_whales_pct == null
+        ? (dq.whales_verified ? "N/A" : "Unv.")
+        : `${data.top10_whales_pct}%`;
+      const slipShort = data.est_exit_slippage_bps == null ? "N/A" : `${(Number(data.est_exit_slippage_bps) / 100).toFixed(2)}%`;
+      const flagsList = Array.isArray(data.localized_flags) ? data.localized_flags : [];
+      const headlineNote = flagsList.length
+        ? shortFlagHeadline(flagsList[0])
+        : copyByLang({
+            "zh-TW": "無沒收/隱藏稅/增發陷阱",
+            "zh-CN": "无没收/隐藏税/增发陷阱",
+            ko: "회수/숨은세금/민트 위험 없음",
+            en: "No critical seizure/tax/mint traps",
+          });
+      const langPrefix = currentLang === "en" ? "" : `/${currentLang}`;
+      const shareUrl = `${window.location.origin}${langPrefix}?token=${encodeURIComponent(data.mint)}`;
+      return {
+        emoji, shortVerdict, priceRaw, tvlRaw, volRaw,
+        mintShort, freezeShort, whalesShort, slipShort,
+        flagsList, headlineNote, shareUrl,
+      };
+    }
+
+    function buildXSafetyCard() {
+      const c = buildShareCtx();
+      const renderX = (symDisp, noteDisp, sep) => {
+        const symClean = String(symDisp || "TOKEN").trim();
+        if (currentLang === "zh-TW") {
+          return [
+            `${c.emoji} $${symClean}｜Solana 鏈上體檢 ${data.safety_score}/100 [${c.shortVerdict}]`,
+            "",
+            `💧 池深 ${c.tvlRaw}${sep}24h 量 ${c.volRaw}`,
+            `🔐 增發 ${c.mintShort}${sep}凍結 ${c.freezeShort}`,
+            `🐋 前10持倉 ${c.whalesShort}${sep}$5K滑點 ${c.slipShort}`,
+            `📌 ${noteDisp}`,
+            "",
+            `CA: ${data.mint}`,
+            `🤖 TG 秒查: @AlphaGateSol_bot · NFA/DYOR`,
+          ].join("\n");
+        }
+        if (currentLang === "zh-CN") {
+          return [
+            `${c.emoji} $${symClean}｜Solana 链上体检 ${data.safety_score}/100 [${c.shortVerdict}]`,
+            "",
+            `💧 池深 ${c.tvlRaw}${sep}24h 量 ${c.volRaw}`,
+            `🔐 增发 ${c.mintShort}${sep}冻结 ${c.freezeShort}`,
+            `🐋 前10持仓 ${c.whalesShort}${sep}$5K滑点 ${c.slipShort}`,
+            `📌 ${noteDisp}`,
+            "",
+            `CA: ${data.mint}`,
+            `🤖 TG 秒查: @AlphaGateSol_bot · NFA/DYOR`,
+          ].join("\n");
+        }
+        if (currentLang === "ko") {
+          return [
+            `${c.emoji} $${symClean}｜Solana 온체인 점검 ${data.safety_score}/100 [${c.shortVerdict}]`,
+            "",
+            `💧 유동성 ${c.tvlRaw}${sep}24h 거래 ${c.volRaw}`,
+            `🔐 민트 ${c.mintShort}${sep}동결 ${c.freezeShort}`,
+            `🐋 상위10 ${c.whalesShort}${sep}$5K 슬리피지 ${c.slipShort}`,
+            `📌 ${noteDisp}`,
+            "",
+            `CA: ${data.mint}`,
+            `🤖 TG 봇: @AlphaGateSol_bot · NFA/DYOR`,
+          ].join("\n");
+        }
+        return [
+          `${c.emoji} $${symClean} | Solana On-Chain Audit ${data.safety_score}/100 [${c.shortVerdict}]`,
+          "",
+          `💧 TVL ${c.tvlRaw}${sep}24h Vol ${c.volRaw}`,
+          `🔐 Mint ${c.mintShort}${sep}Freeze ${c.freezeShort}`,
+          `🐋 Top-10 ${c.whalesShort}${sep}$5K Slip ${c.slipShort}`,
+          `📌 ${noteDisp}`,
+          "",
+          `CA: ${data.mint}`,
+          `🤖 TG Check: @AlphaGateSol_bot · NFA/DYOR`,
+        ].join("\n");
+      };
+
+      const rawSym = String(data.symbol || "TOKEN");
+      let out = renderX(rawSym, c.headlineNote, "  ·  ");
+      if (xWeightedLen(out) > 274) out = renderX(rawSym.slice(0, 12), c.headlineNote, " · ");
+      if (xWeightedLen(out) > 274) out = renderX(rawSym.slice(0, 10), c.headlineNote.slice(0, 14), " · ");
+      if (xWeightedLen(out) > 274) out = renderX(rawSym.slice(0, 8), c.shortVerdict, " · ");
+      return out;
+    }
+
+    function buildTgSafetyCard() {
+      const c = buildShareCtx();
+      let heliusLine = "";
+      try {
+        const cachedDosRaw = sessionStorage.getItem(`ag_dossier:${data.mint}`);
+        if (cachedDosRaw) {
+          const dos = JSON.parse(cachedDosRaw);
+          if (dos && dos.top1_whale_pct != null) {
+            heliusLine = copyByLang({
+              "zh-TW": `• 淨莊家 (去 LP)：Top-1 ${dos.top1_whale_pct}% · Top-3 ${dos.top3_whales_pct ?? "--"}%`,
+              "zh-CN": `• 净庄家 (去 LP)：Top-1 ${dos.top1_whale_pct}% · Top-3 ${dos.top3_whales_pct ?? "--"}%`,
+              ko: `• 순수 고래 (LP 제외): Top-1 ${dos.top1_whale_pct}% · Top-3 ${dos.top3_whales_pct ?? "--"}%`,
+              en: `• Non-LP EOA Whales: Top-1 ${dos.top1_whale_pct}% · Top-3 ${dos.top3_whales_pct ?? "--"}%`,
+            });
+          }
+        }
+      } catch (_e) {}
+
+      const flagsSectionTitle = c.flagsList.length
+        ? copyByLang({
+            "zh-TW": "⚠️ 風險提示：",
+            "zh-CN": "⚠️ 风险提示：",
+            ko: "⚠️ 위험 플래그:",
+            en: "⚠️ Risk Flags:",
+          })
+        : copyByLang({
+            "zh-TW": "✅ 風險檢查：未見 Token-2022 沒收／隱藏稅／增發陷阱",
+            "zh-CN": "✅ 风险检查：未见 Token-2022 没收／隐藏税／增发陷阱",
+            ko: "✅ 위험 점검: 치명적 토큰 함정 미감지",
+            en: "✅ Trap Check: No critical Token-2022 seizure, tax, or mint traps",
+          });
+      const flagsBullets = c.flagsList.length
+        ? "\n" + c.flagsList.slice(0, 3).map((f) => `• ${String(f).replace(/^[⚠️🚨\s]+/, "").trim()}`).join("\n")
+        : "";
+      const permLines = heliusLine ? [heliusLine] : [];
+
+      if (currentLang === "zh-TW") {
+        return [
+          `${c.emoji} $${data.symbol} (${data.name}) — Solana 鏈上防伏體檢`,
+          "━━━━━━━━━━━━━━━━━━",
+          `🛡 安全評分：${data.safety_score} / 100 【${verdictText}】`,
+          `🏷 合約標準：${programTxt}`,
+          "",
+          "📊 市場與流動池",
+          `• 當前價格：${c.priceRaw}`,
+          `• 資金池深：${c.tvlRaw}  ·  24h 成交：${c.volRaw}`,
+          `• 刷量檢測：${washStatus}  ·  $5K 滑點：${slipTxt}`,
+          "",
+          "🔐 權限與莊家持倉",
+          `• 增發權限 (Mint)：${mintStatus}`,
+          `• 凍結權限 (Freeze)：${freezeStatus}`,
+          `• 前 10 大持倉：${whalesTxt}`,
+          ...permLines,
+          "",
+          `${flagsSectionTitle}${flagsBullets}`,
+          "",
+          "📋 合約地址 (CA)：",
+          `${data.mint}`,
+          "━━━━━━━━━━━━━━━━━━",
+          "⚡ 免費完整體檢 + 一鍵安全買賣：",
+          c.shareUrl,
+          "🤖 TG 貼 CA 秒查：@AlphaGateSol_bot  ·  NFA / DYOR",
+        ].join("\n");
+      }
+      if (currentLang === "zh-CN") {
+        return [
+          `${c.emoji} $${data.symbol} (${data.name}) — Solana 链上防坑体检`,
+          "━━━━━━━━━━━━━━━━━━",
+          `🛡 安全评分：${data.safety_score} / 100 【${verdictText}】`,
+          `🏷 合约标准：${programTxt}`,
+          "",
+          "📊 市场与流动池",
+          `• 当前价格：${c.priceRaw}`,
+          `• 资金池深：${c.tvlRaw}  ·  24h 成交：${c.volRaw}`,
+          `• 刷量检测：${washStatus}  ·  $5K 滑点：${slipTxt}`,
+          "",
+          "🔐 权限与庄家持仓",
+          `• 增发权限 (Mint)：${mintStatus}`,
+          `• 冻结权限 (Freeze)：${freezeStatus}`,
+          `• 前 10 大持仓：${whalesTxt}`,
+          ...permLines,
+          "",
+          `${flagsSectionTitle}${flagsBullets}`,
+          "",
+          "📋 合约地址 (CA)：",
+          `${data.mint}`,
+          "━━━━━━━━━━━━━━━━━━",
+          "⚡ 免费完整体检 + 一键安全买卖：",
+          c.shareUrl,
+          "🤖 TG 贴 CA 秒查：@AlphaGateSol_bot  ·  NFA / DYOR",
+        ].join("\n");
+      }
+      if (currentLang === "ko") {
+        return [
+          `${c.emoji} $${data.symbol} (${data.name}) — Solana 온체인 안전 리포트`,
+          "━━━━━━━━━━━━━━━━━━",
+          `🛡 안전 점수: ${data.safety_score} / 100 [${verdictText}]`,
+          `🏷 토큰 표준: ${programTxt}`,
+          "",
+          "📊 시장 및 유동성",
+          `• 현재 가격: ${c.priceRaw}`,
+          `• 유동성(TVL): ${c.tvlRaw}  ·  24h 거래량: ${c.volRaw}`,
+          `• 워시 거래: ${washStatus}  ·  $5K 슬리피지: ${slipTxt}`,
+          "",
+          "🔐 권한 및 고래 집중도",
+          `• 민트 권한: ${mintStatus}`,
+          `• 동결 권한: ${freezeStatus}`,
+          `• 상위 10 보유: ${whalesTxt}`,
+          ...permLines,
+          "",
+          `${flagsSectionTitle}${flagsBullets}`,
+          "",
+          "📋 컨트랙트 주소 (CA):",
+          `${data.mint}`,
+          "━━━━━━━━━━━━━━━━━━",
+          "⚡ 무료 전체 점검 + 원클릭 안전 스왑:",
+          c.shareUrl,
+          "🤖 TG 봇 즉시 조회: @AlphaGateSol_bot  ·  NFA / DYOR",
+        ].join("\n");
+      }
+      return [
+        `${c.emoji} $${data.symbol} (${data.name}) — Solana On-Chain Safety Card`,
+        "━━━━━━━━━━━━━━━━━━",
+        `🛡 Safety Score: ${data.safety_score} / 100 [${verdictText}]`,
+        `🏷 Token Program: ${programTxt}`,
+        "",
+        "📊 Market & Liquidity",
+        `• Price: ${c.priceRaw}`,
+        `• Pool TVL: ${c.tvlRaw}  ·  24h Vol: ${c.volRaw}`,
+        `• Wash Volume: ${washStatus}  ·  $5K Exit Slip: ${slipTxt}`,
+        "",
+        "🔐 Authorities & Whales",
+        `• Mint Authority: ${mintStatus}`,
+        `• Freeze Authority: ${freezeStatus}`,
+        `• Top-10 Whales: ${whalesTxt}`,
+        ...permLines,
+        "",
+        `${flagsSectionTitle}${flagsBullets}`,
+        "",
+        "📋 Contract Address (CA):",
+        `${data.mint}`,
+        "━━━━━━━━━━━━━━━━━━",
+        "⚡ Free Full Check + 1-Click Safe Swap:",
+        c.shareUrl,
+        "🤖 Paste CA in TG: @AlphaGateSol_bot  ·  NFA / DYOR",
+      ].join("\n");
+    }
 
     const defaultSide = (params.get("side") === "SELL" || (isBlocked && !isNonTransferable)) ? "SELL" : "BUY";
     const defaultCur = String(data.symbol || "").toUpperCase() === "SOL" ? "USDC" : "SOL";
@@ -709,8 +989,12 @@
               <a class="mini-pill" href="https://solscan.io/token/${encodeURIComponent(data.mint)}" target="_blank" rel="noopener">🔎 Solscan</a>
               <button class="mini-pill" id="btn-copy-mint" type="button">📋 ${esc(data.mint.slice(0, 4))}...${esc(data.mint.slice(-4))}</button>
             </div>
-            <button class="btn secondary small" id="btn-share-card" type="button">${esc(shareBtnLbl)}</button>
+            <div class="share-btn-group">
+              <button class="btn x-card-btn small" id="btn-share-x" type="button">${esc(shareXBtnLbl)}</button>
+              <button class="btn secondary small" id="btn-share-card" type="button">${esc(shareBtnLbl)}</button>
+            </div>
           </div>
+          <div id="share-card-preview" class="share-preview-box hidden"></div>
 
           ${dqBanner}
           <div class="metrics-3">
@@ -772,22 +1056,91 @@
       } catch (_e) {}
     };
 
-    // 1-Click Viral Share Card for TG / X / Discord
-    $("btn-share-card").onclick = async (ev) => {
-      const emoji = guard === "ALLOW" ? "🟢" : (guard === "WARN" ? "⚠️" : "🚨");
-      const shareUrl = `${window.location.origin}/?token=${encodeURIComponent(data.mint)}`;
-      const cardText = [
-        `${emoji} $${data.symbol} Solana On-Chain Check (${data.safety_score}/100 · ${verdictText})`,
-        `• Mint/Freeze: ${mintStatus} / ${freezeStatus} | Top-10 Whales: ${whalesTxt}`,
-        `• TVL: ${dq.market_verified ? fmtUsd(data.tvl_usd) : unvLbl} | 24h Vol: ${dq.market_verified ? fmtUsd(data.volume_24h_usd) : unvLbl} | Exit Slippage: ${slipTxt}`,
-        `NFA / DYOR`,
-        `👉 Free Check + 1-Click Buy/Sell: ${shareUrl}`,
-      ].join("\n");
+    async function copyTextWithFallback(txt) {
       try {
-        await navigator.clipboard.writeText(cardText);
-        ev.target.textContent = uiStrings?.copied_toast || "✅ Copied!";
-        setTimeout(() => { ev.target.textContent = shareBtnLbl; }, 1800);
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(txt);
+          return true;
+        }
       } catch (_e) {}
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = txt;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+        return ok;
+      } catch (_e) {
+        return false;
+      }
+    }
+
+    async function openSharePreview(mode) {
+      const boxEl = $("share-card-preview");
+      if (!boxEl) return;
+      const isX = mode === "x";
+      const cardText = isX ? buildXSafetyCard() : buildTgSafetyCard();
+      await copyTextWithFallback(cardText);
+
+      const wLen = xWeightedLen(cardText);
+      const badgeTxt = isX
+        ? copyByLang({
+            "zh-TW": `✅ 已複製 X 回覆卡（${wLen}/280 字元 · 零外鏈免降權）`,
+            "zh-CN": `✅ 已复制 X 回复卡（${wLen}/280 字符 · 零外链免降权）`,
+            ko: `✅ X 답글 카드 복사됨 (${wLen}/280자 · 외부링크 없음)`,
+            en: `✅ Copied X Card (${wLen}/280 weighted chars · zero URLs)`,
+          })
+        : copyByLang({
+            "zh-TW": "✅ 已複製 Telegram / Discord 詳細防伏卡",
+            "zh-CN": "✅ 已复制 Telegram / Discord 详细防坑卡",
+            ko: "✅ Telegram / Discord 상세 리포트 복사됨",
+            en: "✅ Copied Telegram / Discord Detailed Safety Card",
+          });
+      const lineCount = Math.min(18, Math.max(8, cardText.split("\n").length + 1));
+      boxEl.classList.remove("hidden");
+      boxEl.innerHTML = `
+        <div class="share-preview-head">
+          <span class="share-preview-badge">${esc(badgeTxt)}</span>
+          <div class="swap-pills">
+            <button class="mini-pill${isX ? " active" : ""}" id="btn-prev-x" type="button">𝕏 X</button>
+            <button class="mini-pill${!isX ? " active" : ""}" id="btn-prev-tg" type="button">📋 TG</button>
+            <button class="mini-pill" id="btn-prev-recopy" type="button">📋 ${esc(copyByLang({ "zh-TW": "再複製", "zh-CN": "再复制", ko: "다시 복사", en: "Copy" }))}</button>
+            <button class="mini-pill" id="btn-prev-close" type="button">✕</button>
+          </div>
+        </div>
+        <textarea id="share-preview-textarea" class="share-preview-text" rows="${lineCount}" spellcheck="false"></textarea>
+      `;
+      const taEl = $("share-preview-textarea");
+      if (taEl) taEl.value = cardText;
+      if ($("btn-prev-x")) $("btn-prev-x").onclick = () => openSharePreview("x");
+      if ($("btn-prev-tg")) $("btn-prev-tg").onclick = () => openSharePreview("tg");
+      if ($("btn-prev-close")) $("btn-prev-close").onclick = () => boxEl.classList.add("hidden");
+      if ($("btn-prev-recopy")) {
+        $("btn-prev-recopy").onclick = async (ev) => {
+          const val = $("share-preview-textarea")?.value || cardText;
+          await copyTextWithFallback(val);
+          const orig = ev.target.textContent;
+          ev.target.textContent = "✅";
+          setTimeout(() => { ev.target.textContent = orig; }, 1200);
+        };
+      }
+    }
+
+    // 1-Click Viral Share Cards for X (zero-URL) & TG/Discord (detailed)
+    if ($("btn-share-x")) {
+      $("btn-share-x").onclick = async (ev) => {
+        await openSharePreview("x");
+        ev.target.textContent = "✅ X Copied!";
+        setTimeout(() => { ev.target.textContent = shareXBtnLbl; }, 1800);
+      };
+    }
+    $("btn-share-card").onclick = async (ev) => {
+      await openSharePreview("tg");
+      ev.target.textContent = uiStrings?.copied_toast || "✅ Copied!";
+      setTimeout(() => { ev.target.textContent = shareBtnLbl; }, 1800);
     };
 
     // Safe Alternative Movers 1-Click Switch

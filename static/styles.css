@@ -177,6 +177,31 @@ input, select {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
   margin-bottom: 14px;
 }
+.share-btn-group {
+  display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px;
+}
+.btn.x-card-btn {
+  background: #0f172a; color: #f8fafc; border: 1px solid rgba(56, 189, 248, 0.5);
+}
+.btn.x-card-btn:hover {
+  border-color: #38bdf8; background: #172554;
+}
+.share-preview-box {
+  background: #08101f; border: 1px solid rgba(56, 189, 248, 0.4);
+  border-radius: 12px; padding: 10px 12px; margin: -4px 0 14px;
+}
+.share-preview-head {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 8px; margin-bottom: 8px; font-size: 0.78rem;
+}
+.share-preview-badge {
+  color: #34d399; font-weight: 700;
+}
+.share-preview-text {
+  width: 100%; background: #050a14; color: #e2e8f0; border: 1px solid var(--border);
+  border-radius: 9px; padding: 10px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.8rem; line-height: 1.55; resize: vertical;
+}
 .bal-row {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
   font-size: 0.82rem; color: var(--muted); margin-bottom: 8px;
