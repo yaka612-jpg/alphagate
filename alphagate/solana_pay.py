@@ -238,6 +238,11 @@ class SolanaRPCClient:
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout_sec, context=self.ctx) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
+                if data.get("error") is not None:
+                    err_msg = str(data.get("error"))
+                    if ("overloaded" in err_msg.lower() or "rate" in err_msg.lower()) and attempt < 2:
+                        time.sleep(0.6 * (attempt + 1))
+                        continue
                 last_exc = None
                 break
             except urllib.error.HTTPError as exc:
