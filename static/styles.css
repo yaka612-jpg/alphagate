@@ -448,3 +448,46 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.83rem; user
 .role-tag.lp { background: rgba(56, 189, 248, 0.15); color: #7dd3fc; }
 .role-tag.burner, .role-tag.bundle { background: rgba(239, 68, 68, 0.18); color: #fca5a5; }
 .role-tag.fresh { background: rgba(245, 158, 11, 0.18); color: #fde68a; }
+
+.wallet-modal-backdrop { z-index: 130; }
+.wallet-modal-card { max-width: 460px; }
+.wallet-list { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
+.wallet-opt-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--card2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  cursor: pointer;
+  font-weight: 700;
+  font-size: 0.92rem;
+  transition: border-color 0.14s ease, transform 0.08s ease;
+}
+.wallet-opt-btn:hover {
+  border-color: var(--primary);
+  transform: translateY(-1px);
+}
+.wallet-opt-left { display: flex; align-items: center; gap: 10px; }
+.wallet-tag {
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #17233b;
+  color: var(--muted);
+}
+.wallet-tag.detected {
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.4);
+}
+.wallet-tag.mobile {
+  background: rgba(56, 189, 248, 0.14);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}

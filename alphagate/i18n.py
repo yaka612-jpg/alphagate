@@ -481,7 +481,7 @@ SIMPLE_UI_EXTRAS: dict[str, dict[str, Any]] = {
     "en": {
         "mode_simple": "🌱 Simple",
         "mode_pro": "⚙️ Pro / API",
-        "connect_wallet": "👻 Connect Phantom",
+        "connect_wallet": "🔗 Connect Wallet",
         "simple_hero_title": "Check Any Solana Token in 3 Seconds",
         "simple_hero_sub": "Enter a token symbol or contract address for a plain-English safety score, pool depth check, and protected Jupiter swap.",
         "search_placeholder": "Paste any new Solana coin mint address, or pick a trending coin below...",
@@ -530,7 +530,7 @@ SIMPLE_UI_EXTRAS: dict[str, dict[str, Any]] = {
     "zh-TW": {
         "mode_simple": "🌱 簡易版",
         "mode_pro": "⚙️ 專業 / API",
-        "connect_wallet": "👻 連接 Phantom",
+        "connect_wallet": "🔗 連接錢包",
         "simple_hero_title": "3 秒檢查 Solana 代幣安唔安全",
         "simple_hero_sub": "輸入代幣名稱或合約地址，即睇紅綠燈防騙評分、真實資金池深度，並經 Jupiter 安全兌換。",
         "search_placeholder": "貼上任何新幣 Mint 合約地址，或點選下方實時熱門新幣...",
@@ -579,7 +579,7 @@ SIMPLE_UI_EXTRAS: dict[str, dict[str, Any]] = {
     "zh-CN": {
         "mode_simple": "🌱 简易版",
         "mode_pro": "⚙️ 专业 / API",
-        "connect_wallet": "👻 连接 Phantom",
+        "connect_wallet": "🔗 连接钱包",
         "simple_hero_title": "3 秒检查 Solana 代币安不安全",
         "simple_hero_sub": "输入代币名称或合约地址，立看红绿灯防骗评分、资金池深度，并通过 Jupiter 安全兑换。",
         "search_placeholder": "粘贴任意新币 Mint 合约地址，或点击下方实时热门新币...",
@@ -628,7 +628,7 @@ SIMPLE_UI_EXTRAS: dict[str, dict[str, Any]] = {
     "vi": {
         "mode_simple": "🌱 Cơ bản",
         "mode_pro": "⚙️ Chuyên nghiệp",
-        "connect_wallet": "👻 Kết nối Phantom",
+        "connect_wallet": "🔗 Kết nối Ví",
         "simple_hero_title": "Kiểm Tra Token Solana Trong 3 Giây",
         "simple_hero_sub": "Nhập tên token hoặc địa chỉ mint để xem điểm an toàn, độ sâu thanh khoản và swap an toàn qua Jupiter.",
         "search_placeholder": "Dán địa chỉ mint token mới bất kỳ hoặc chọn coin hot bên dưới...",
@@ -677,7 +677,7 @@ SIMPLE_UI_EXTRAS: dict[str, dict[str, Any]] = {
     "ko": {
         "mode_simple": "🌱 간편 모드",
         "mode_pro": "⚙️ 전문가 / API",
-        "connect_wallet": "👻 Phantom 연결",
+        "connect_wallet": "🔗 지갑 연결",
         "simple_hero_title": "솔라나 토큰 3초 스캠 검사",
         "simple_hero_sub": "토큰 이름이나 민트 주소를 입력해 안전 점수, 유동성 깊이를 확인하고 Jupiter로 안전하게 스왑하세요.",
         "search_placeholder": "신규 코인 민트 주소를 붙여넣거나 아래 실시간 인기 코인을 선택하세요...",
@@ -726,7 +726,7 @@ SIMPLE_UI_EXTRAS: dict[str, dict[str, Any]] = {
     "es": {
         "mode_simple": "🌱 Modo Simple",
         "mode_pro": "⚙️ Pro / API",
-        "connect_wallet": "👻 Conectar Phantom",
+        "connect_wallet": "🔗 Conectar Billetera",
         "simple_hero_title": "Verifica Cualquier Token de Solana en 3 Segundos",
         "simple_hero_sub": "Ingresa el símbolo o contrato para ver la puntuación de seguridad, liquidez real y hacer swap seguro en Jupiter.",
         "search_placeholder": "Pega la dirección mint de cualquier token nuevo o elige uno abajo...",
@@ -775,7 +775,7 @@ SIMPLE_UI_EXTRAS: dict[str, dict[str, Any]] = {
     "pt-BR": {
         "mode_simple": "🌱 Modo Simples",
         "mode_pro": "⚙️ Pro / API",
-        "connect_wallet": "👻 Conectar Phantom",
+        "connect_wallet": "🔗 Conectar Carteira",
         "simple_hero_title": "Verifique Qualquer Token Solana em 3 Segundos",
         "simple_hero_sub": "Digite o nome ou contrato para ver a nota de segurança, liquidez real e fazer swap seguro via Jupiter.",
         "search_placeholder": "Cole o endereço mint de qualquer token novo ou escolha abaixo...",
@@ -824,7 +824,7 @@ SIMPLE_UI_EXTRAS: dict[str, dict[str, Any]] = {
     "ru": {
         "mode_simple": "🌱 Простой",
         "mode_pro": "⚙️ Профи / API",
-        "connect_wallet": "👻 Подключить Phantom",
+        "connect_wallet": "🔗 Подключить кошелёк",
         "simple_hero_title": "Проверка Любого Токена Solana за 3 Секунды",
         "simple_hero_sub": "Введите тикер или адрес контракта для быстрой оценки безопасности, глубины пула и безопасного обмена в Jupiter.",
         "search_placeholder": "Вставьте адрес mint нового токена или выберите трендовый ниже...",

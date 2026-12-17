@@ -95,6 +95,8 @@ class MockRPCClient:
             return self.txs.get(params[0])
         if method == "getLatestBlockhash":
             return {"value": {"blockhash": "11111111111111111111111111111111"}}
+        if method == "sendTransaction":
+            return "5MockRelayedSolanaTxSig111111111111111111111111111111111111111111"
         return None
 
     def inspect_mint_onchain(self, mint: str) -> dict[str, Any]:
@@ -1330,6 +1332,42 @@ class AlphaGateTestSuite(unittest.TestCase):
         html_s = raw_idx.decode("utf-8")
         self.assertIn("api-storefront-modal", html_s)
         self.assertIn("btn-open-api-modal", html_s)
+
+    def test_25_multiwallet_metamask_storefront_and_raw_tx_relay(self) -> None:
+        # 1. /api/solana/send-raw-tx rejects empty or malformed base64 payloads
+        st_empty, _, _ = self._req("/api/solana/send-raw-tx", method="POST", body={})
+        self.assertEqual(st_empty, 400)
+        st_bad, _, _ = self._req("/api/solana/send-raw-tx", method="POST", body={"signed_tx_b64": "not-valid-b64!!!"})
+        self.assertEqual(st_bad, 400)
+        st_short, _, _ = self._req(
+            "/api/solana/send-raw-tx",
+            method="POST",
+            body={"signed_tx_b64": base64.b64encode(b"\x01\x02").decode("ascii")},
+        )
+        self.assertEqual(st_short, 400)
+
+        # 2. Valid signed transaction bytes relay cleanly through Helius/RPC sendTransaction
+        dummy_signed = base64.b64encode(b"\x01" + (b"\x22" * 120)).decode("ascii")
+        st_ok, _, raw_ok = self._req(
+            "/api/solana/send-raw-tx",
+            method="POST",
+            body={"signed_tx_b64": dummy_signed},
+        )
+        self.assertEqual(st_ok, 200)
+        ok_data = json.loads(raw_ok)
+        self.assertTrue(ok_data["ok"])
+        self.assertEqual(ok_data["signature"], "5MockRelayedSolanaTxSig111111111111111111111111111111111111111111")
+        self.assertIn("solscan.io/tx/", ok_data["solscan_url"])
+
+        # 3. Storefront exposes multi-wallet picker modal & Wallet Standard + MetaMask bridge
+        _, _, raw_idx = self._req("/")
+        self.assertIn("wallet-picker-modal", raw_idx.decode("utf-8"))
+        st_js, _, raw_js = self._req("/static/app.js")
+        self.assertEqual(st_js, 200)
+        js_txt = raw_js.decode("utf-8")
+        self.assertIn("wallet-standard:app-ready", js_txt)
+        self.assertIn("MetaMask", js_txt)
+        self.assertIn("encodeBase58", js_txt)
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>AlphaGate — Free Solana Token Safety Check &amp; 1-Click Safe Swap</title>
-  <meta name="description" content="Free 3-second Solana Token-2022 honeypot &amp; whale safety report in 8 languages, with 1-click protected Buy &amp; Sell swap via Phantom and Jupiter." />
+  <meta name="description" content="Free 3-second Solana Token-2022 honeypot &amp; whale safety report in 8 languages, with 1-click protected Buy &amp; Sell swap via Phantom, MetaMask &amp; Solflare on Jupiter." />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -17,7 +17,7 @@
         <a class="btn secondary small" href="https://t.me/AlphaGateSol_bot" target="_blank" rel="noopener">🤖 Bot</a>
         <button id="btn-open-api-modal" class="btn secondary small" type="button">🔑 API / x402</button>
         <select id="lang-select" class="lang-select" aria-label="Language"></select>
-        <button id="btn-connect-wallet" class="btn secondary small" type="button">👻 Connect Phantom</button>
+        <button id="btn-connect-wallet" class="btn secondary small" type="button">🔗 Connect Wallet</button>
       </div>
     </div>
   </header>
@@ -25,7 +25,7 @@
   <main class="container simple-container">
     <section class="hero centered">
       <h1 id="simple-hero-title">Check Any Solana Token in 3 Seconds</h1>
-      <p id="simple-hero-sub" class="hero-sub">Free full on-chain Token-2022, whale &amp; slippage report — plus 1-click protected Buy &amp; Sell via Phantom.</p>
+      <p id="simple-hero-sub" class="hero-sub">Free full on-chain Token-2022, whale &amp; slippage report — plus 1-click protected Buy &amp; Sell via Phantom, MetaMask &amp; Solflare.</p>
     </section>
 
     <section class="card search-card">
@@ -135,6 +135,33 @@ POST https://alphagate402.xyz/mcp</div>
         </div>
         <div id="wsol-ata-status" class="muted mt-12 hidden" style="font-size:0.8rem"></div>
       </details>
+    </div>
+  </div>
+
+  <div id="wallet-picker-modal" class="modal-backdrop wallet-modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card wallet-modal-card">
+      <div class="card-head">
+        <h3>🔗 Connect Solana Wallet</h3>
+        <button id="btn-close-wallet-modal" class="btn secondary small" type="button">✕ Close</button>
+      </div>
+      <div id="wallet-connected-bar" class="sub-card hidden" style="margin-bottom:10px;padding:12px 14px">
+        <div class="row" style="justify-content:space-between">
+          <div>
+            <small class="muted" style="display:block">Connected Wallet</small>
+            <strong id="wallet-connected-info">--</strong>
+          </div>
+          <button id="btn-disconnect-wallet" class="btn secondary small" type="button">Disconnect</button>
+        </div>
+      </div>
+      <p class="muted" style="margin:0 0 8px;font-size:0.84rem">
+        Choose your Solana wallet (supports <strong>MetaMask Solana</strong>, <strong>Phantom</strong>, <strong>Solflare</strong>, <strong>Backpack</strong> &amp; Wallet Standard):
+      </p>
+      <div id="wallet-options-list" class="wallet-list"></div>
+      <div id="wallet-picker-msg" class="pay-box hidden" style="font-size:0.82rem"></div>
+      <div id="wallet-mobile-links" class="sub-card" style="margin-top:12px;padding:12px 14px">
+        <div class="muted" style="font-size:0.78rem;margin-bottom:8px">📱 On Mobile? Open this page inside your wallet's built-in browser:</div>
+        <div class="swap-pills" id="wallet-mobile-pills"></div>
+      </div>
     </div>
   </div>
 

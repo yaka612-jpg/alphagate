@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import mimetypes
 import secrets
@@ -769,6 +770,41 @@ def make_handler(app: AlphaGateApp):
                     )
                 except Exception as exc:
                     self._send_json(400, {"error": str(exc), "wsol_ata": expected_ata})
+                return
+
+            if path == "/api/solana/send-raw-tx":
+                signed_b64 = str(body.get("signed_tx_b64") or body.get("transaction") or "").strip()
+                if not signed_b64:
+                    self._send_json(400, {"error": "signed_tx_b64 is required."})
+                    return
+                try:
+                    raw_tx = base64.b64decode(signed_b64, validate=True)
+                except Exception:
+                    self._send_json(400, {"error": "Invalid Base64 signed transaction."})
+                    return
+                if not (64 <= len(raw_tx) <= 1644):
+                    self._send_json(400, {"error": "Signed transaction length out of valid Solana bounds."})
+                    return
+                try:
+                    sig = app.rpc.call(
+                        "sendTransaction",
+                        [
+                            signed_b64,
+                            {
+                                "encoding": "base64",
+                                "skipPreflight": False,
+                                "preflightCommitment": "confirmed",
+                                "maxRetries": 3,
+                            },
+                        ],
+                    )
+                    if not isinstance(sig, str) or not sig.strip():
+                        self._send_json(400, {"error": "Solana RPC did not return a transaction signature."})
+                        return
+                    sig_s = sig.strip()
+                    self._send_json(200, {"ok": True, "signature": sig_s, "solscan_url": f"https://solscan.io/tx/{sig_s}"})
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
                 return
 
             if path == "/api/swap/build":

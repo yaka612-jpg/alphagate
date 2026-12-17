@@ -7,6 +7,7 @@
     : (SUPPORTED.includes(pathSeg) ? pathSeg : "en");
   let uiStrings = null;
   let walletPubkey = "";
+  let activeWallet = null;
   let activeTokenMint = "";
   let spotlightList = [];
 
@@ -35,9 +36,55 @@
     return `$${num.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
   }
 
-  function getPhantom() {
-    const p = window.phantom?.solana || window.solana;
-    return p && (p.isPhantom || p.signAndSendTransaction) ? p : null;
+  const B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+  function encodeBase58(bytes) {
+    if (!(bytes instanceof Uint8Array) || bytes.length === 0) return "";
+    const digits = [0];
+    for (let i = 0; i < bytes.length; i++) {
+      let carry = bytes[i];
+      for (let j = 0; j < digits.length; j++) {
+        carry += digits[j] << 8;
+        digits[j] = carry % 58;
+        carry = (carry / 58) | 0;
+      }
+      while (carry > 0) {
+        digits.push(carry % 58);
+        carry = (carry / 58) | 0;
+      }
+    }
+    let out = "";
+    for (let i = 0; i < bytes.length && bytes[i] === 0; i++) out += "1";
+    for (let i = digits.length - 1; i >= 0; i--) out += B58_ALPHABET[digits[i]];
+    return out;
+  }
+
+  function base64ToBytes(b64) {
+    return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  }
+
+  function bytesToBase64(bytes) {
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+
+  function isUserRejection(err) {
+    const msg = String(err?.message || err || "");
+    return err?.code === 4001 || /reject|cancel|denied|declined/i.test(msg);
+  }
+
+  async function broadcastSignedBytes(signedBytes) {
+    const res = await fetch("/api/solana/send-raw-tx", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ signed_tx_b64: bytesToBase64(signedBytes) }),
+    });
+    const j = await res.json();
+    if (!res.ok || !j.signature) {
+      throw new Error(j.error || "Failed to broadcast signed transaction.");
+    }
+    return String(j.signature);
   }
 
   function buildPhantomDeepLink(mint = "", extraParams = "") {
@@ -60,13 +107,23 @@
     return `https://solflare.com/ul/v1/browse/${encodeURIComponent(u.toString())}?ref=${encodeURIComponent(window.location.origin)}`;
   }
 
+  function buildMetaMaskDeepLink(mint = "", extraParams = "") {
+    const u = new URL(`${window.location.origin}/${currentLang}`);
+    if (mint) u.searchParams.set("token", mint);
+    u.searchParams.set("inapp", "1");
+    if (extraParams) {
+      new URLSearchParams(extraParams).forEach((v, k) => u.searchParams.set(k, v));
+    }
+    return `https://metamask.app.link/dapp/${u.host}${u.pathname}${u.search}`;
+  }
+
   function copyByLang(map) {
     return map[currentLang] || map.en;
   }
 
   async function deserializeAnySolanaTx(b64) {
     const web3 = await import("https://esm.sh/@solana/web3.js@1.95.8");
-    const rawBytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const rawBytes = base64ToBytes(b64);
     try {
       return web3.VersionedTransaction.deserialize(rawBytes);
     } catch (_e) {
@@ -74,13 +131,376 @@
     }
   }
 
-  async function connectPhantom() {
-    const provider = getPhantom();
-    if (!provider) return null;
-    const resp = await provider.connect();
-    walletPubkey = resp.publicKey.toString();
-    $("btn-connect-wallet").textContent = `👻 ${walletPubkey.slice(0, 4)}...${walletPubkey.slice(-4)}`;
-    return { provider, pubkey: walletPubkey };
+  // Solana Wallet Standard Registry + MetaMask Multichain Bridge
+  const standardWallets = [];
+  const registryApi = {
+    register(...newWallets) {
+      for (const w of newWallets) {
+        if (w && !standardWallets.includes(w)) {
+          standardWallets.push(w);
+        }
+      }
+      return () => {};
+    },
+  };
+  try {
+    window.addEventListener("wallet-standard:register-wallet", (ev) => {
+      if (typeof ev?.detail === "function") ev.detail(registryApi);
+    });
+    window.dispatchEvent(new CustomEvent("wallet-standard:app-ready", { detail: registryApi }));
+  } catch (_e) {}
+
+  let metaMaskBridgeAttempted = false;
+  async function ensureMetaMaskSolanaBridge() {
+    const hasMm = standardWallets.some((w) => /metamask/i.test(String(w?.name || "")));
+    if (hasMm || metaMaskBridgeAttempted || !window.ethereum) return;
+    metaMaskBridgeAttempted = true;
+    try {
+      const bridgePromise = (async () => {
+        const [{ getMultichainClient, getDefaultTransport }, { registerSolanaWalletStandard }] = await Promise.all([
+          import("https://esm.sh/@metamask/multichain-api-client@1.3.0"),
+          import("https://esm.sh/@metamask/solana-wallet-standard@1.0.0"),
+        ]);
+        const client = getMultichainClient({ transport: getDefaultTransport() });
+        registerSolanaWalletStandard({ client });
+        for (const w of standardWallets) {
+          if (/metamask/i.test(String(w?.name || ""))) {
+            w._preferServerBroadcast = true;
+          }
+        }
+      })();
+      await Promise.race([
+        bridgePromise,
+        new Promise((resolve) => setTimeout(resolve, 4000)),
+      ]);
+    } catch (_e) {}
+  }
+
+  function isSolanaStandardWallet(w) {
+    if (!w || !w.features?.["standard:connect"]) return false;
+    const chains = Array.isArray(w.chains) ? w.chains : [];
+    const hasSolChain = chains.some((c) => String(c).startsWith("solana:"));
+    const hasSolFeat = Boolean(w.features["solana:signAndSendTransaction"] || w.features["solana:signTransaction"]);
+    return hasSolChain || hasSolFeat;
+  }
+
+  function walletEmoji(name) {
+    const low = String(name || "").toLowerCase();
+    if (low.includes("metamask")) return "🦊";
+    if (low.includes("phantom")) return "👻";
+    if (low.includes("solflare")) return "☀️";
+    if (low.includes("backpack")) return "🎒";
+    if (low.includes("okx")) return "⭕";
+    return "🔗";
+  }
+
+  function pickSolanaAccount(accounts) {
+    const list = Array.isArray(accounts) ? accounts : [];
+    return (
+      list.find((acc) => {
+        const addr = String(acc?.address || "");
+        if (!addr || addr.startsWith("0x")) return false;
+        const ch = Array.isArray(acc?.chains) ? acc.chains : [];
+        return ch.some((c) => String(c).startsWith("solana:")) || (addr.length >= 32 && addr.length <= 44);
+      }) || null
+    );
+  }
+
+  function makeStandardAdapter(w) {
+    const wName = String(w.name || "Solana Wallet");
+    const emoji = walletEmoji(wName);
+    let connectedAccount = null;
+    return {
+      id: `std:${wName.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`,
+      name: wName,
+      emoji,
+      detected: true,
+      kind: "standard",
+      async connect() {
+        const res = await w.features["standard:connect"].connect();
+        const acc = pickSolanaAccount(res?.accounts || w.accounts);
+        if (!acc) {
+          if (/metamask/i.test(wName)) {
+            throw new Error(copyByLang({
+              "zh-TW": "🦊 未偵測到 MetaMask Solana 帳戶：請確認電腦版 MetaMask 已更新至最新版（v12.18+），並喺 MetaMask 頂部點選帳號 →「Add account → Solana account」新增 Solana 地址後再試。",
+              "zh-CN": "🦊 未检测到 MetaMask Solana 账户：请确认电脑版 MetaMask 已更新至最新版（v12.18+），并在 MetaMask 顶部点击账号 →「Add account → Solana account」新增 Solana 地址后再试。",
+              en: "🦊 No MetaMask Solana account detected: make sure MetaMask Extension is updated (v12.18+), click the account selector at the top of MetaMask → 'Add account → Solana account', then retry.",
+            }));
+          }
+          throw new Error(`No Solana account found in ${wName}.`);
+        }
+        connectedAccount = acc;
+        return String(acc.address);
+      },
+      async signAndSendBase64(txB64) {
+        if (!connectedAccount) {
+          await this.connect();
+        }
+        const chain =
+          (connectedAccount.chains || w.chains || []).find(
+            (c) => c === "solana:mainnet" || String(c).startsWith("solana:")
+          ) || "solana:mainnet";
+        const rawBytes = base64ToBytes(txB64);
+        const preferServer = Boolean(w._preferServerBroadcast || /metamask/i.test(wName));
+        const signOnlyFeat = w.features?.["solana:signTransaction"];
+        const signSendFeat = w.features?.["solana:signAndSendTransaction"];
+
+        if (preferServer && signOnlyFeat) {
+          const outs = await signOnlyFeat.signTransaction({ account: connectedAccount, transaction: rawBytes, chain });
+          const first = Array.isArray(outs) ? outs[0] : outs;
+          const signedTx = first?.signedTransaction;
+          if (!(signedTx instanceof Uint8Array)) throw new Error(`${wName} did not return signed bytes.`);
+          return await broadcastSignedBytes(signedTx);
+        }
+
+        if (signSendFeat) {
+          try {
+            const outs = await signSendFeat.signAndSendTransaction({ account: connectedAccount, transaction: rawBytes, chain });
+            const first = Array.isArray(outs) ? outs[0] : outs;
+            const sigRaw = first?.signature;
+            if (!sigRaw) throw new Error(`${wName} did not return a signature.`);
+            return sigRaw instanceof Uint8Array ? encodeBase58(sigRaw) : String(sigRaw);
+          } catch (err) {
+            if (!isUserRejection(err) && signOnlyFeat) {
+              const outs = await signOnlyFeat.signTransaction({ account: connectedAccount, transaction: rawBytes, chain });
+              const first = Array.isArray(outs) ? outs[0] : outs;
+              const signedTx = first?.signedTransaction;
+              if (signedTx instanceof Uint8Array) {
+                return await broadcastSignedBytes(signedTx);
+              }
+            }
+            throw err;
+          }
+        }
+
+        if (signOnlyFeat) {
+          const outs = await signOnlyFeat.signTransaction({ account: connectedAccount, transaction: rawBytes, chain });
+          const first = Array.isArray(outs) ? outs[0] : outs;
+          const signedTx = first?.signedTransaction;
+          if (!(signedTx instanceof Uint8Array)) throw new Error(`${wName} did not return signed bytes.`);
+          return await broadcastSignedBytes(signedTx);
+        }
+
+        throw new Error(`${wName} does not support Solana transaction signing.`);
+      },
+      async disconnect() {
+        try {
+          await w.features?.["standard:disconnect"]?.disconnect();
+        } catch (_e) {}
+      },
+    };
+  }
+
+  function makeLegacyAdapter(id, name, emoji, provider) {
+    return {
+      id,
+      name,
+      emoji,
+      detected: true,
+      kind: "legacy",
+      async connect() {
+        const resp = await provider.connect();
+        const pk = resp?.publicKey?.toString?.() || provider.publicKey?.toString?.() || "";
+        if (!pk) throw new Error(`No Solana public key returned by ${name}.`);
+        return pk;
+      },
+      async signAndSendBase64(txB64) {
+        const txObj = await deserializeAnySolanaTx(txB64);
+        if (typeof provider.signAndSendTransaction === "function") {
+          const res = await provider.signAndSendTransaction(txObj);
+          const sig = res?.signature || (typeof res === "string" ? res : "");
+          if (!sig) throw new Error(`${name} did not return a signature.`);
+          return String(sig);
+        }
+        if (typeof provider.signTransaction === "function") {
+          const signedObj = await provider.signTransaction(txObj);
+          return await broadcastSignedBytes(signedObj.serialize());
+        }
+        throw new Error(`${name} does not support transaction signing.`);
+      },
+      async disconnect() {
+        try {
+          await provider.disconnect?.();
+        } catch (_e) {}
+      },
+    };
+  }
+
+  function getAvailableSolanaWallets() {
+    const adapters = [];
+    const seenNames = new Set();
+
+    for (const w of standardWallets) {
+      if (!isSolanaStandardWallet(w)) continue;
+      const ad = makeStandardAdapter(w);
+      seenNames.add(ad.name.toLowerCase());
+      adapters.push(ad);
+    }
+
+    const legacyCandidates = [
+      ["phantom", "Phantom", "👻", window.phantom?.solana || (window.solana?.isPhantom ? window.solana : null)],
+      ["solflare", "Solflare", "☀️", window.solflare],
+      ["backpack", "Backpack", "🎒", window.backpack?.solana || (window.xnft?.solana ? window.xnft.solana : null)],
+      ["okx", "OKX Wallet", "⭕", window.okxwallet?.solana],
+    ];
+    for (const [id, name, emoji, prov] of legacyCandidates) {
+      if (prov && !seenNames.has(name.toLowerCase())) {
+        seenNames.add(name.toLowerCase());
+        adapters.push(makeLegacyAdapter(id, name, emoji, prov));
+      }
+    }
+
+    if (![...seenNames].some((n) => n.includes("metamask"))) {
+      adapters.push({
+        id: "metamask_placeholder",
+        name: "MetaMask (Solana)",
+        emoji: "🦊",
+        detected: Boolean(window.ethereum),
+        kind: "metamask_fallback",
+        async connect() {
+          await ensureMetaMaskSolanaBridge();
+          const mmStd = standardWallets.find((w) => /metamask/i.test(String(w?.name || "")) && isSolanaStandardWallet(w));
+          if (mmStd) {
+            const ad = makeStandardAdapter(mmStd);
+            const pk = await ad.connect();
+            Object.assign(this, ad);
+            return pk;
+          }
+          throw new Error(copyByLang({
+            "zh-TW": "🦊 未偵測到 MetaMask Solana 帳戶：請確認電腦版 MetaMask 已更新至最新版（v12.18+），並喺 MetaMask 頂部點選帳號 →「Add account → Solana account」新增 Solana 地址後再試。",
+            "zh-CN": "🦊 未检测到 MetaMask Solana 账户：请确认电脑版 MetaMask 已更新至最新版（v12.18+），并在 MetaMask 顶部点击账号 →「Add account → Solana account」新增 Solana 地址后再试。",
+            en: "🦊 No MetaMask Solana account detected: make sure MetaMask Extension is updated (v12.18+), click the account selector at the top of MetaMask → 'Add account → Solana account', then retry.",
+          }));
+        },
+        async signAndSendBase64() {
+          throw new Error("MetaMask Solana is not connected yet.");
+        },
+        async disconnect() {},
+      });
+    }
+
+    if (!seenNames.has("phantom")) {
+      adapters.push({
+        id: "phantom_deeplink",
+        name: "Phantom",
+        emoji: "👻",
+        detected: false,
+        kind: "deeplink",
+        async connect() {
+          window.location.href = buildPhantomDeepLink(activeTokenMint || "");
+          return "";
+        },
+      });
+    }
+
+    return adapters;
+  }
+
+  function hasAnyDetectedWallet() {
+    return getAvailableSolanaWallets().some((w) => w.detected);
+  }
+
+  function updateConnectedWalletBtn() {
+    const btn = $("btn-connect-wallet");
+    if (!btn) return;
+    if (walletPubkey && activeWallet) {
+      btn.textContent = `${activeWallet.emoji || "🔗"} ${walletPubkey.slice(0, 4)}...${walletPubkey.slice(-4)}`;
+    } else {
+      btn.textContent = uiStrings?.connect_wallet || "🔗 Connect Wallet";
+    }
+  }
+
+  let pendingWalletResolver = null;
+
+  function closeWalletPickerModal(resolved = null) {
+    const modal = $("wallet-picker-modal");
+    if (modal) modal.classList.add("hidden");
+    if (pendingWalletResolver) {
+      const res = pendingWalletResolver;
+      pendingWalletResolver = null;
+      res(resolved);
+    }
+  }
+
+  async function renderWalletPickerOptions() {
+    await ensureMetaMaskSolanaBridge();
+    const listEl = $("wallet-options-list");
+    const msgEl = $("wallet-picker-msg");
+    const connBar = $("wallet-connected-bar");
+    const connInfo = $("wallet-connected-info");
+    const mobPills = $("wallet-mobile-pills");
+    if (!listEl) return;
+
+    if (msgEl) {
+      msgEl.classList.add("hidden");
+      msgEl.textContent = "";
+    }
+    if (connBar && connInfo) {
+      if (walletPubkey && activeWallet) {
+        connBar.classList.remove("hidden");
+        connInfo.textContent = `${activeWallet.emoji} ${activeWallet.name} (${walletPubkey.slice(0, 6)}...${walletPubkey.slice(-4)})`;
+      } else {
+        connBar.classList.add("hidden");
+      }
+    }
+
+    const wallets = getAvailableSolanaWallets();
+    listEl.innerHTML = "";
+    wallets.forEach((w) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "wallet-opt-btn";
+      const tagHtml = w.detected
+        ? `<span class="wallet-tag detected">${w.kind === "metamask_fallback" ? "Bridge Ready" : "Detected"}</span>`
+        : `<span class="wallet-tag mobile">Mobile / Install</span>`;
+      btn.innerHTML = `<span class="wallet-opt-left"><span>${esc(w.emoji)}</span><span>${esc(w.name)}</span></span>${tagHtml}`;
+      btn.onclick = async () => {
+        if (msgEl) msgEl.classList.add("hidden");
+        btn.disabled = true;
+        try {
+          const pk = await w.connect();
+          if (!pk) return;
+          activeWallet = w;
+          walletPubkey = pk;
+          updateConnectedWalletBtn();
+          closeWalletPickerModal({ wallet: activeWallet, pubkey: walletPubkey });
+        } catch (err) {
+          if (msgEl) {
+            msgEl.classList.remove("hidden");
+            msgEl.textContent = err?.message || String(err);
+          }
+        } finally {
+          btn.disabled = false;
+        }
+      };
+      listEl.appendChild(btn);
+    });
+
+    if (mobPills) {
+      const extra = params.get("setup_wsol") === "1" ? "setup_wsol=1" : (params.get("api") === "1" ? "api=1" : "");
+      mobPills.innerHTML = `
+        <a class="mini-pill" href="${esc(buildMetaMaskDeepLink(activeTokenMint || "", extra))}">🦊 MetaMask App</a>
+        <a class="mini-pill" href="${esc(buildPhantomDeepLink(activeTokenMint || "", extra))}">👻 Phantom App</a>
+        <a class="mini-pill" href="${esc(buildSolflareDeepLink(activeTokenMint || "", extra))}">☀️ Solflare App</a>
+      `;
+    }
+  }
+
+  function openWalletPickerModal() {
+    const modal = $("wallet-picker-modal");
+    if (!modal) return;
+    modal.classList.remove("hidden");
+    renderWalletPickerOptions();
+  }
+
+  async function ensureWalletConnected() {
+    if (activeWallet && walletPubkey) {
+      return { wallet: activeWallet, pubkey: walletPubkey };
+    }
+    return new Promise((resolve) => {
+      pendingWalletResolver = resolve;
+      openWalletPickerModal();
+    });
   }
 
   function renderSpotlightChips(tokens, activeMint = "") {
@@ -108,7 +528,7 @@
     const res = await fetch(`/api/i18n?lang=${encodeURIComponent(lang)}`);
     uiStrings = await res.json();
 
-    if (!walletPubkey) $("btn-connect-wallet").textContent = uiStrings.connect_wallet || "👻 Connect Phantom";
+    if (!walletPubkey) $("btn-connect-wallet").textContent = uiStrings.connect_wallet || "🔗 Connect Wallet";
     $("simple-hero-title").textContent = uiStrings.simple_hero_title || uiStrings.hero_title;
     $("simple-hero-sub").textContent = uiStrings.simple_hero_sub || uiStrings.hero_sub;
     $("token-input").placeholder = uiStrings.search_placeholder || "Paste any new Solana coin mint address...";
@@ -450,14 +870,13 @@
       const stEl = $("dossier-status");
       if (!stEl) return;
       stEl.classList.remove("hidden");
-      if (!getPhantom()) {
-        window.location.href = buildPhantomDeepLink(data.mint, "unlock=1");
-        return;
-      }
       try {
-        stEl.textContent = "👻 Connecting Phantom wallet...";
-        const conn = await connectPhantom();
-        if (!conn) return;
+        stEl.textContent = "🔗 Connecting Solana wallet...";
+        const conn = await ensureWalletConnected();
+        if (!conn) {
+          stEl.textContent = "Wallet connection cancelled.";
+          return;
+        }
         stEl.textContent = `⚡ Building ${currency} micro-payment...`;
         const bRes = await fetch("/api/pay/build-tx", {
           method: "POST",
@@ -469,10 +888,8 @@
           stEl.textContent = `⚠️ ${bData.error || "Unable to build transaction (if using USDC, try SOL button instead)."}`;
           return;
         }
-        stEl.textContent = "👻 Approve micro-unlock in Phantom...";
-        const txObj = await deserializeAnySolanaTx(bData.transaction);
-        const signed = await conn.provider.signAndSendTransaction(txObj);
-        const txSig = signed?.signature || "";
+        stEl.textContent = `${conn.wallet.emoji || "🔗"} Approve micro-unlock in ${conn.wallet.name}...`;
+        const txSig = await conn.wallet.signAndSendBase64(bData.transaction);
         if (!txSig) {
           stEl.textContent = "⚠️ Signature was not returned by wallet.";
           return;
@@ -492,7 +909,7 @@
         }
         stEl.innerHTML = `⏳ Submitted (<a href="https://solscan.io/tx/${encodeURIComponent(txSig)}" target="_blank" rel="noopener">Solscan ↗</a>) — network busy, please wait 5s and retry.`;
       } catch (err) {
-        stEl.textContent = `Phantom: ${err?.message || err}`;
+        stEl.textContent = `Wallet: ${err?.message || err}`;
       }
     }
 
@@ -514,7 +931,7 @@
 
     async function fetchSellBalance(forceConnect = false) {
       if (!walletPubkey && forceConnect) {
-        const conn = await connectPhantom();
+        const conn = await ensureWalletConnected();
         if (!conn) return false;
       }
       if (!walletPubkey) return false;
@@ -568,19 +985,23 @@
       const slipOpts = isBuy ? [50, 100, 250] : [100, 250, 500];
       if (!slipOpts.includes(swapSlip)) swapSlip = isBuy ? defaultSlip : 250;
 
-      const hasPhantomExt = Boolean(getPhantom());
+      const hasAnyExt = hasAnyDetectedWallet();
       const defaultInputVal = isBuy ? (swapCur === "SOL" ? "0.1" : "100") : (sellBalanceUi > 0 ? String(sellBalanceUi) : "1000");
-      const actionBtnLbl = !hasPhantomExt
+      const actionBtnLbl = isBuy
         ? copyByLang({
-            "zh-TW": `👻 用 Phantom App 一鍵${isBuy ? "買入" : "賣出"} ${data.symbol}`,
-            "zh-CN": `👻 用 Phantom App 一键${isBuy ? "买入" : "卖出"} ${data.symbol}`,
-            ko: `👻 Phantom 앱으로 ${data.symbol} 원클릭 스왑`,
-            en: `👻 Open in Phantom App to ${isBuy ? "Buy" : "Sell"} ${data.symbol}`,
+            "zh-TW": `⚡ 一鍵安全買入 ${data.symbol}`,
+            "zh-CN": `⚡ 一键安全买入 ${data.symbol}`,
+            ko: `⚡ ${data.symbol} 원클릭 안전 매수`,
+            en: `⚡ Instant Safe Buy ${data.symbol}`,
           })
-        : (isBuy
-            ? (uiStrings?.btn_instant_swap_tpl || "👻 Instant Swap {symbol} with Phantom").replace("{symbol}", data.symbol)
-            : (uiStrings?.btn_instant_sell_tpl || "🏃 Instant Sell to {cur} (Phantom)").replace("{cur}", swapCur));
+        : copyByLang({
+            "zh-TW": `🏃 一鍵賣出成 ${swapCur}`,
+            "zh-CN": `🏃 一键卖出成 ${swapCur}`,
+            ko: `🏃 ${swapCur}로 즉시 매도`,
+            en: `🏃 Instant Sell to ${swapCur}`,
+          });
       const balLbl = uiStrings?.lbl_balance || "Wallet Balance";
+      const metamaskDeepHref = buildMetaMaskDeepLink(data.mint, `side=${swapSide}`);
       const phantomDeepHref = buildPhantomDeepLink(data.mint, `side=${swapSide}`);
       const solflareDeepHref = buildSolflareDeepLink(data.mint, `side=${swapSide}`);
 
@@ -616,9 +1037,9 @@
         }))}</div>
         <div class="swap-fallback-row">
           <span>${esc(copyByLang({ "zh-TW": "Jupiter 路由 · AlphaGate 收 0.5% 平台費", "zh-CN": "Jupiter 路由 · AlphaGate 收 0.5% 平台费", ko: "Jupiter 라우팅 · AlphaGate 플랫폼 수수료 0.5%", en: "Jupiter routing · 0.5% AlphaGate platform fee" }))}</span>
-          ${!hasPhantomExt
-            ? `<span class="swap-pills"><a class="mini-pill" href="${esc(phantomDeepHref)}">👻 Phantom App</a><a class="mini-pill" href="${esc(solflareDeepHref)}">☀️ Solflare App</a></span>`
-            : `<span>👻 Phantom Ready</span>`}
+          ${!hasAnyExt
+            ? `<span class="swap-pills"><a class="mini-pill" href="${esc(metamaskDeepHref)}">🦊 MetaMask App</a><a class="mini-pill" href="${esc(phantomDeepHref)}">👻 Phantom App</a><a class="mini-pill" href="${esc(solflareDeepHref)}">☀️ Solflare</a></span>`
+            : `<span>🦊 / 👻 / ☀️ Multi-Wallet Ready</span>`}
         </div>
         ${!isBlocked ? (() => {
           const pl = data.partner_links || {};
@@ -774,17 +1195,15 @@
           stBox.textContent = "Please enter a valid swap amount.";
           return;
         }
-        const provider = getPhantom();
-        if (!provider) {
-          window.location.href = buildPhantomDeepLink(data.mint, `side=${swapSide}`);
-          return;
-        }
         const inTok = isBuy ? swapCur : data.mint;
         const outTok = isBuy ? data.mint : swapCur;
         try {
-          stBox.textContent = "👻 Connecting Phantom wallet...";
-          const conn = await connectPhantom();
-          if (!conn) return;
+          stBox.textContent = "🔗 Connecting Solana wallet...";
+          const conn = await ensureWalletConnected();
+          if (!conn) {
+            stBox.textContent = "Wallet connection cancelled.";
+            return;
+          }
           stBox.textContent = `⚡ Building live Jupiter ${isBuy ? `${swapCur} → ${data.symbol}` : `${data.symbol} → ${swapCur}`} transaction...`;
           const payload = {
             input_token: inTok,
@@ -811,10 +1230,8 @@
             stBox.textContent = "⚠️ Route liquidity temporarily unavailable for this amount — try adjusting slippage or amount.";
             return;
           }
-          stBox.textContent = `👻 Please approve in Phantom...`;
-          const txObj = await deserializeAnySolanaTx(sw.swap_transaction_b64);
-          const signed = await conn.provider.signAndSendTransaction(txObj);
-          const txSig = signed?.signature || "";
+          stBox.textContent = `${conn.wallet.emoji || "🔗"} Please approve in ${conn.wallet.name}...`;
+          const txSig = await conn.wallet.signAndSendBase64(sw.swap_transaction_b64);
           const solscanUrl = `https://solscan.io/tx/${encodeURIComponent(txSig)}`;
           stBox.innerHTML = `✅ <strong>Swap submitted on Solana!</strong> <a href="${solscanUrl}" target="_blank" rel="noopener">↗ View on Solscan (${esc(txSig.slice(0, 10))}...)</a>`;
           if (txSig) {
@@ -833,7 +1250,7 @@
             }).catch(() => {});
           }
         } catch (err) {
-          stBox.textContent = `Phantom: ${err?.message || err}`;
+          stBox.textContent = `Wallet: ${err?.message || err}`;
         }
       };
     }
@@ -883,14 +1300,13 @@
         const stEl = $("api-key-purchase-status");
         if (!stEl) return;
         stEl.classList.remove("hidden");
-        if (!getPhantom()) {
-          window.location.href = buildPhantomDeepLink(activeTokenMint || "", `api=1`);
-          return;
-        }
         try {
-          stEl.textContent = "👻 Connecting Phantom wallet...";
-          const conn = await connectPhantom();
-          if (!conn) return;
+          stEl.textContent = "🔗 Connecting Solana wallet...";
+          const conn = await ensureWalletConnected();
+          if (!conn) {
+            stEl.textContent = "Wallet connection cancelled.";
+            return;
+          }
           stEl.textContent = `⚡ Building ${plan} (${currency}) checkout transaction...`;
           const bRes = await fetch("/api/pay/build-tx", {
             method: "POST",
@@ -902,10 +1318,8 @@
             stEl.textContent = `⚠️ ${bData.error || "Could not build checkout tx (try Pay SOL instead)."}`;
             return;
           }
-          stEl.textContent = "👻 Please approve in Phantom...";
-          const txObj = await deserializeAnySolanaTx(bData.transaction);
-          const signed = await conn.provider.signAndSendTransaction(txObj);
-          const txSig = signed?.signature || "";
+          stEl.textContent = `${conn.wallet.emoji || "🔗"} Please approve in ${conn.wallet.name}...`;
+          const txSig = await conn.wallet.signAndSendBase64(bData.transaction);
           if (!txSig) {
             stEl.textContent = "⚠️ Wallet did not return a signature.";
             return;
@@ -929,7 +1343,7 @@
           }
           stEl.innerHTML = `⏳ Payment sent (<code>${esc(txSig)}</code>) — wait 5s and contact support if key does not appear.`;
         } catch (err) {
-          stEl.textContent = `Phantom: ${err?.message || err}`;
+          stEl.textContent = `Wallet: ${err?.message || err}`;
         }
       };
     });
@@ -960,14 +1374,13 @@
       const st = $("wsol-ata-status");
       if (!st) return;
       st.classList.remove("hidden");
-      if (!getPhantom()) {
-        window.location.href = buildPhantomDeepLink("", "setup_wsol=1");
-        return;
-      }
       try {
-        st.textContent = "👻 Connecting Phantom...";
-        const conn = await connectPhantom();
-        if (!conn) return;
+        st.textContent = "🔗 Connecting Solana wallet (MetaMask / Phantom / Solflare)...";
+        const conn = await ensureWalletConnected();
+        if (!conn) {
+          st.textContent = "Wallet connection cancelled.";
+          return;
+        }
         st.textContent = "⏳ Checking merchant WSOL feeAccount on Solana...";
         const r = await fetch("/api/pay/build-wsol-ata-tx", {
           method: "POST",
@@ -983,12 +1396,11 @@
           st.innerHTML = `✅ Merchant WSOL feeAccount is ALREADY active on-chain: <code>${esc(j.wsol_ata)}</code>! All SOL swaps use native Jupiter feeAccount.`;
           return;
         }
-        st.textContent = `👻 Approve 1-time WSOL ATA creation (~0.00204 SOL refundable rent) for ${j.wsol_ata.slice(0, 8)}...`;
-        const txObj = await deserializeAnySolanaTx(j.transaction);
-        const signed = await conn.provider.signAndSendTransaction(txObj);
-        st.innerHTML = `✅ <strong>Merchant WSOL ATA initialized!</strong> (<code>${esc(j.wsol_ata)}</code>) · <a href="https://solscan.io/tx/${encodeURIComponent(signed?.signature || "")}" target="_blank" rel="noopener">Solscan ↗</a>`;
+        st.textContent = `${conn.wallet.emoji || "🔗"} Approve 1-time WSOL ATA creation (~0.00204 SOL refundable rent) in ${conn.wallet.name}...`;
+        const txSig = await conn.wallet.signAndSendBase64(j.transaction);
+        st.innerHTML = `✅ <strong>Merchant WSOL ATA initialized!</strong> (<code>${esc(j.wsol_ata)}</code>) · <a href="https://solscan.io/tx/${encodeURIComponent(txSig || "")}" target="_blank" rel="noopener">Solscan ↗</a>`;
       } catch (err) {
-        st.textContent = `Phantom: ${err?.message || err}`;
+        st.textContent = `Wallet: ${err?.message || err}`;
       }
     };
   }
@@ -1000,6 +1412,22 @@
     }
   }
 
+  if ($("btn-close-wallet-modal")) $("btn-close-wallet-modal").onclick = () => closeWalletPickerModal(null);
+  if ($("wallet-picker-modal")) {
+    $("wallet-picker-modal").onclick = (ev) => {
+      if (ev.target === $("wallet-picker-modal")) closeWalletPickerModal(null);
+    };
+  }
+  if ($("btn-disconnect-wallet")) {
+    $("btn-disconnect-wallet").onclick = async () => {
+      try { await activeWallet?.disconnect?.(); } catch (_e) {}
+      activeWallet = null;
+      walletPubkey = "";
+      updateConnectedWalletBtn();
+      renderWalletPickerOptions();
+    };
+  }
+
   // Event listeners
   $("lang-select").onchange = (ev) => {
     loadI18n(ev.target.value).then(() => {
@@ -1007,15 +1435,22 @@
       loadTrendingSpotlight();
     });
   };
-  $("btn-connect-wallet").onclick = async () => {
-    if (!getPhantom()) {
-      window.location.href = buildPhantomDeepLink(activeTokenMint || "");
-      return;
-    }
-    await connectPhantom();
-  };
-  if (params.get("inapp") === "1" && getPhantom()) {
-    connectPhantom().catch(() => {});
+  $("btn-connect-wallet").onclick = () => openWalletPickerModal();
+  if (params.get("inapp") === "1") {
+    setTimeout(async () => {
+      await ensureMetaMaskSolanaBridge();
+      const first = getAvailableSolanaWallets().find((w) => w.detected && w.kind !== "metamask_fallback");
+      if (first) {
+        try {
+          const pk = await first.connect();
+          if (pk) {
+            activeWallet = first;
+            walletPubkey = pk;
+            updateConnectedWalletBtn();
+          }
+        } catch (_e) {}
+      }
+    }, 300);
   }
   $("token-input").addEventListener("input", () => { activeTokenMint = ""; });
   $("btn-scan").onclick = () => runQuickAudit($("token-input").value, false);
