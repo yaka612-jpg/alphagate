@@ -281,6 +281,10 @@ def make_handler(app: AlphaGateApp):
                 )
                 return
 
+            if path == "/favicon.ico":
+                self._send_file(STATIC_DIR / "favicon.ico")
+                return
+
             if path in ("/openapi.json", "/.well-known/openapi.json"):
                 s = app.settings
                 self._send_json(
@@ -291,6 +295,7 @@ def make_handler(app: AlphaGateApp):
                             "title": "AlphaGate Solana Risk & x402 Forensics API",
                             "version": "1.0.0",
                             "description": "8-Language Solana Token-2022 Risk Guard, Helius Insider Bundle Forensics, Live Jupiter Exit Ladder & CLMM Optimizer via x402 V2 (PayAI gasless facilitator supported).",
+                            "contact": {"name": "AlphaGate", "url": "https://x.com/AlphaGateSol"},
                         },
                         "servers": [{"url": s.public_base_url}],
                         "paths": {
@@ -331,7 +336,29 @@ def make_handler(app: AlphaGateApp):
                                         "payTo": s.effective_merchant_wallet,
                                     },
                                     "responses": {
-                                        "200": {"description": "Full Solana token risk dossier JSON"},
+                                        "200": {
+                                            "description": "Full Solana token risk dossier JSON",
+                                            "content": {
+                                                "application/json": {
+                                                    "schema": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                            "mint": {"type": "string"},
+                                                            "symbol": {"type": "string"},
+                                                            "safety_score": {"type": "integer"},
+                                                            "swap_guard": {"type": "string", "enum": ["ALLOW", "WARN", "BLOCK"]},
+                                                            "top10_whales_pct": {"type": "number"},
+                                                            "lp_locked_pct": {"type": "number"},
+                                                            "burner_whale_count": {"type": "integer"},
+                                                            "risk_flag_keys": {"type": "array", "items": {"type": "string"}},
+                                                            "insider_forensics": {"type": "object"},
+                                                            "top10_whales": {"type": "array", "items": {"type": "object"}},
+                                                            "exit_slippage_ladder": {"type": "array", "items": {"type": "object"}},
+                                                        },
+                                                    }
+                                                }
+                                            },
+                                        },
                                         "402": {"description": "Payment Required (x402 V2 challenge)"},
                                     },
                                 }
@@ -372,7 +399,23 @@ def make_handler(app: AlphaGateApp):
                                         "payTo": s.effective_merchant_wallet,
                                     },
                                     "responses": {
-                                        "200": {"description": "CLMM LP range optimization JSON"},
+                                        "200": {
+                                            "description": "CLMM LP range optimization JSON",
+                                            "content": {
+                                                "application/json": {
+                                                    "schema": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                            "mint": {"type": "string"},
+                                                            "symbol": {"type": "string"},
+                                                            "spot_price_usd": {"type": "number"},
+                                                            "recommended_tier": {"type": "object"},
+                                                            "ranges": {"type": "array", "items": {"type": "object"}},
+                                                        },
+                                                    }
+                                                }
+                                            },
+                                        },
                                         "402": {"description": "Payment Required (x402 V2 challenge)"},
                                     },
                                 }
@@ -391,7 +434,26 @@ def make_handler(app: AlphaGateApp):
                                         }
                                     ],
                                     "responses": {
-                                        "200": {"description": "Free 6-point safety audit JSON"},
+                                        "200": {
+                                            "description": "Free 6-point safety audit JSON",
+                                            "content": {
+                                                "application/json": {
+                                                    "schema": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                            "mint": {"type": "string"},
+                                                            "symbol": {"type": "string"},
+                                                            "safety_score": {"type": "integer"},
+                                                            "swap_guard": {"type": "string"},
+                                                            "tvl_usd": {"type": "number"},
+                                                            "volume_24h_usd": {"type": "number"},
+                                                            "top10_whales_pct": {"type": "number"},
+                                                            "risk_flag_keys": {"type": "array", "items": {"type": "string"}},
+                                                        },
+                                                    }
+                                                }
+                                            },
+                                        },
                                     },
                                 }
                             },

@@ -831,23 +831,6 @@ def build_x402_challenge(
                     "liveWalletConfigured": settings.live_wallet_configured,
                 },
             },
-            {
-                "scheme": "exact",
-                "network": settings.x402_network,
-                "amount": str(raw_amount),
-                "maxAmountRequired": str(raw_amount),
-                "resource": resource_url,
-                "description": f"{description} (x402 v1)",
-                "mimeType": "application/json",
-                "payTo": settings.effective_merchant_wallet,
-                "maxTimeoutSeconds": 120,
-                "asset": settings.usdc_mint,
-                "extra": {
-                    "feePayer": fee_payer,
-                    "symbol": "USDC",
-                    "decimals": 6,
-                },
-            },
         ],
     }
 

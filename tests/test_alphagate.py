@@ -378,7 +378,8 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertEqual(hdr_obj["x402Version"], 2)
         payload = json.loads(raw)
         self.assertEqual(payload["x402Version"], 2)
-        self.assertEqual(len(payload["accepts"]), 3)
+        self.assertEqual(len(payload["accepts"]), 2)
+        self.assertTrue(all(":" in a["network"] for a in payload["accepts"]))
         accept = payload["accepts"][0]
         self.assertEqual(accept["network"], "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp")
         self.assertEqual(accept["payTo"], TEST_MERCHANT)
@@ -1370,12 +1371,20 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertIn("encodeBase58", js_txt)
 
     def test_26_openapi_and_bazaar_discovery_schema(self) -> None:
+        st_fav, _, raw_fav = self._req("/favicon.ico")
+        self.assertEqual(st_fav, 200)
+        self.assertGreater(len(raw_fav), 100)
+
         st_oa, _, raw_oa = self._req("/openapi.json")
         self.assertEqual(st_oa, 200)
         oa = json.loads(raw_oa)
         self.assertEqual(oa["openapi"], "3.1.0")
         self.assertIn("/api/pro/dossier", oa["paths"])
         self.assertIn("x-payment-info", oa["paths"]["/api/pro/dossier"]["get"])
+        self.assertEqual(
+            oa["paths"]["/api/pro/dossier"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["type"],
+            "object",
+        )
 
         st_402, _, raw_402 = self._req("/api/pro/dossier?token=BONK")
         self.assertEqual(st_402, 402)
