@@ -170,6 +170,15 @@ class AlphaGateStore:
             finally:
                 conn.close()
 
+    def cache_delete(self, key: str) -> None:
+        with self._lock:
+            self._l1_cache.pop(key, None)
+            conn = self._connect()
+            try:
+                conn.execute("DELETE FROM api_cache WHERE cache_key = ?", (key,))
+            finally:
+                conn.close()
+
     def kv_get(self, key: str) -> Any | None:
         with self._lock:
             conn = self._connect()

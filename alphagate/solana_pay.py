@@ -337,7 +337,7 @@ class SolanaRPCClient:
         ).encode("utf-8")
         data: dict[str, Any] = {}
         last_exc: Exception | None = None
-        for attempt in range(3):
+        for attempt in range(4):
             req = urllib.request.Request(
                 self.rpc_url,
                 data=payload,
@@ -349,14 +349,14 @@ class SolanaRPCClient:
                     data = json.loads(resp.read().decode("utf-8"))
                 if data.get("error") is not None:
                     err_msg = str(data.get("error"))
-                    if ("overloaded" in err_msg.lower() or "rate" in err_msg.lower()) and attempt < 2:
+                    if ("overloaded" in err_msg.lower() or "rate" in err_msg.lower()) and attempt < 3:
                         time.sleep(0.6 * (attempt + 1))
                         continue
                 last_exc = None
                 break
             except urllib.error.HTTPError as exc:
                 last_exc = exc
-                if exc.code in (429, 502, 503) and attempt < 2:
+                if exc.code in (429, 502, 503) and attempt < 3:
                     time.sleep(0.6 * (attempt + 1))
                     continue
                 break

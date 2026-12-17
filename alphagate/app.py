@@ -79,6 +79,8 @@ class AlphaGateApp:
 
 def make_handler(app: AlphaGateApp):
     class Handler(BaseHTTPRequestHandler):
+        _suppress_body: bool = False
+
         def log_message(self, fmt: str, *args: Any) -> None:
             return
 
@@ -122,7 +124,8 @@ def make_handler(app: AlphaGateApp):
                 for k, v in extra_headers.items():
                     self.send_header(k, v)
             self.end_headers()
-            self.wfile.write(data)
+            if not getattr(self, "_suppress_body", False):
+                self.wfile.write(data)
 
         def _send_json(
             self,
@@ -143,7 +146,7 @@ def make_handler(app: AlphaGateApp):
         def do_OPTIONS(self) -> None:
             self.send_response(HTTPStatus.NO_CONTENT)
             self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS")
             self.send_header(
                 "Access-Control-Allow-Headers",
                 "Content-Type, Authorization, X-API-Key, X-PAYMENT, PAYMENT-SIGNATURE, X-Payment-Signature, X-Payment-Claim, X-AlphaGate-Lang, X-Action-Version, X-Blockchain-Ids",
@@ -159,6 +162,13 @@ def make_handler(app: AlphaGateApp):
             h_lang = self.headers.get("X-AlphaGate-Lang")
             acc = self.headers.get("Accept-Language")
             return resolve_lang(query_lang=q_lang or h_lang, path_lang=path_lang, accept_language=acc)
+
+        def do_HEAD(self) -> None:
+            self._suppress_body = True
+            try:
+                self.do_GET()
+            finally:
+                self._suppress_body = False
 
         def do_GET(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
@@ -188,15 +198,16 @@ def make_handler(app: AlphaGateApp):
                     token_q = urllib.parse.unquote(parts[2])
                     try:
                         preview = app.engines.quick_risk_preview(token_q, lang=lang)
-                        app.notifier.notify_visitor_scan(
-                            preview["symbol"],
-                            preview["swap_guard"],
-                            int(preview["safety_score"]),
-                            lang,
-                            self._client_ip(),
-                            self.headers.get("User-Agent", ""),
-                            via="SEO 報告頁",
-                        )
+                        if not getattr(self, "_suppress_body", False):
+                            app.notifier.notify_visitor_scan(
+                                preview["symbol"],
+                                preview["swap_guard"],
+                                int(preview["safety_score"]),
+                                lang,
+                                self._client_ip(),
+                                self.headers.get("User-Agent", ""),
+                                via="SEO 報告頁",
+                            )
                         html_doc = render_seo_token_report_html(preview, lang=lang, base_url=app.settings.public_base_url)
                         self._send_bytes(200, html_doc.encode("utf-8"), "text/html; charset=utf-8")
                     except Exception as exc:
@@ -594,7 +605,11 @@ def make_handler(app: AlphaGateApp):
 
             # FREE Lead Funnel Endpoints
             if path == "/api/free/quick-audit":
-                allowed, remaining = app.store.check_free_quota(self._client_ip(), app.settings.free_daily_limit_per_ip)
+                is_head = getattr(self, "_suppress_body", False)
+                if is_head:
+                    allowed, remaining = True, app.settings.free_daily_limit_per_ip
+                else:
+                    allowed, remaining = app.store.check_free_quota(self._client_ip(), app.settings.free_daily_limit_per_ip)
                 lang = self._resolve_req_lang(qs)
                 if not allowed:
                     self._send_json(
@@ -615,16 +630,17 @@ def make_handler(app: AlphaGateApp):
                 try:
                     res = app.engines.quick_risk_preview(token_q, lang=lang)
                     res["free_quota_remaining_today"] = remaining
-                    app.notifier.notify_visitor_scan(
-                        res["symbol"],
-                        res["swap_guard"],
-                        int(res["safety_score"]),
-                        lang,
-                        self._client_ip(),
-                        self.headers.get("User-Agent", ""),
-                        via="Web 掃描",
-                        is_auto=is_auto,
-                    )
+                    if not is_head:
+                        app.notifier.notify_visitor_scan(
+                            res["symbol"],
+                            res["swap_guard"],
+                            int(res["safety_score"]),
+                            lang,
+                            self._client_ip(),
+                            self.headers.get("User-Agent", ""),
+                            via="Web 掃描",
+                            is_auto=is_auto,
+                        )
                     self._send_json(200, res)
                 except Exception as exc:
                     self._send_json(400, {"error": str(exc)})

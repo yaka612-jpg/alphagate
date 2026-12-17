@@ -844,15 +844,29 @@ class AlphaGateEngines:
         """Only fully verified, non-BLOCK tokens with safety_score >= 70 can buy a 24h Spotlight Boost."""
         rep = self.quick_risk_preview(token_query, lang=lang)
         dq = rep.get("data_quality") or {}
+        if not dq.get("fully_verified") and hasattr(self.store, "cache_delete"):
+            self.store.cache_delete(f"rpc_audit:{rep['mint']}")
+            if not dq.get("market_verified"):
+                self.store.cache_delete(f"pool:{rep['mint']}")
+            rep = self.quick_risk_preview(token_query, lang=lang)
+            dq = rep.get("data_quality") or {}
+
         score = int(rep.get("safety_score") or 0)
         guard = str(rep.get("swap_guard") or "WARN")
         eligible = bool(dq.get("fully_verified")) and guard != "BLOCK" and score >= 70
         reason = ""
         if not eligible:
-            reason = (
-                f"Rejected: {rep.get('symbol')} scored {score}/100 ({guard}). "
-                "Only fully on-chain verified tokens with Safety Score >= 70 (non-BLOCK) qualify for Spotlight Boost."
-            )
+            if not dq.get("fully_verified"):
+                missing = [k for k in ("mint_verified", "whales_verified", "market_verified") if not dq.get(k)]
+                reason = (
+                    f"Temporarily unable to verify all live on-chain/market fields for {rep.get('symbol')} "
+                    f"({', '.join(missing)} — Solana RPC index busy). Please retry in a few seconds."
+                )
+            else:
+                reason = (
+                    f"Rejected: {rep.get('symbol')} scored {score}/100 ({guard}). "
+                    "Only fully on-chain verified tokens with Safety Score >= 70 (non-BLOCK) qualify for Spotlight Boost."
+                )
         sol_px = max(5.0, self.get_sol_price_usd())
         return {
             "eligible": eligible,

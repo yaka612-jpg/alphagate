@@ -1566,6 +1566,37 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertEqual(r_un["removed"], 1)
         self.assertEqual(len(self.store.list_chat_watches(9001)), 0)
 
+    def test_30_http_head_support_and_boost_unverified_retry_and_reason(self) -> None:
+        # 1. HEAD /favicon.ico returns 200 with image/x-icon, positive Content-Length, and empty body
+        st_fav, hdr_fav, body_fav = self._req("/favicon.ico", method="HEAD")
+        self.assertEqual(st_fav, 200)
+        self.assertEqual(hdr_fav.get("content-type"), "image/x-icon")
+        self.assertGreater(int(hdr_fav.get("content-length") or 0), 0)
+        self.assertEqual(body_fav, b"")
+
+        # 2. HEAD /openapi.json returns 200 with positive Content-Length and empty body
+        st_oa, hdr_oa, body_oa = self._req("/openapi.json", method="HEAD")
+        self.assertEqual(st_oa, 200)
+        self.assertGreater(int(hdr_oa.get("content-length") or 0), 100)
+        self.assertEqual(body_oa, b"")
+
+        # 3. Unverified RPC state gives an accurate RPC-busy reason rather than "scored 70/100"
+        self.rpc.fail_whales = True
+        st_b1, _, raw_b1 = self._req("/api/boost/check?token=BONK")
+        self.assertEqual(st_b1, 200)
+        res_b1 = json.loads(raw_b1)
+        self.assertFalse(res_b1["eligible"])
+        self.assertIn("Temporarily unable to verify", res_b1["reason"])
+        self.assertIn("whales_verified", res_b1["reason"])
+
+        # 4. Once RPC recovers, check_boost_eligibility evicts the stale unverified cache and passes
+        self.rpc.fail_whales = False
+        st_b2, _, raw_b2 = self._req("/api/boost/check?token=BONK")
+        self.assertEqual(st_b2, 200)
+        res_b2 = json.loads(raw_b2)
+        self.assertTrue(res_b2["eligible"])
+        self.assertGreaterEqual(res_b2["safety_score"], 70)
+
 
 if __name__ == "__main__":
     unittest.main()
