@@ -282,7 +282,11 @@ def make_handler(app: AlphaGateApp):
                 return
 
             if path == "/favicon.ico":
-                self._send_file(STATIC_DIR / "favicon.ico")
+                fav_p = STATIC_DIR / "favicon.ico"
+                if fav_p.exists() and fav_p.is_file():
+                    self._send_bytes(200, fav_p.read_bytes(), "image/x-icon")
+                else:
+                    self._send_json(404, {"error": "favicon not found"})
                 return
 
             if path in ("/openapi.json", "/.well-known/openapi.json"):
@@ -296,6 +300,7 @@ def make_handler(app: AlphaGateApp):
                             "version": "1.0.0",
                             "description": "8-Language Solana Token-2022 Risk Guard, Helius Insider Bundle Forensics, Live Jupiter Exit Ladder & CLMM Optimizer via x402 V2 (PayAI gasless facilitator supported).",
                             "contact": {"name": "AlphaGate", "url": "https://x.com/AlphaGateSol"},
+                            "x-logo": {"url": f"{s.public_base_url}/favicon.ico"},
                         },
                         "servers": [{"url": s.public_base_url}],
                         "paths": {
@@ -573,6 +578,18 @@ def make_handler(app: AlphaGateApp):
             if path == "/api/i18n":
                 lang = self._resolve_req_lang(qs)
                 self._send_json(200, get_ui_strings(lang))
+                return
+
+            if path == "/api/boost/check":
+                lang = self._resolve_req_lang(qs)
+                tok = (qs.get("token") or [""])[0].strip()
+                if not tok:
+                    self._send_json(400, {"error": "token query parameter is required."})
+                    return
+                try:
+                    self._send_json(200, app.engines.check_boost_eligibility(tok, lang=lang))
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
                 return
 
             # FREE Lead Funnel Endpoints
@@ -989,6 +1006,77 @@ def make_handler(app: AlphaGateApp):
                     self._send_json(400, {"error": str(exc)})
                 return
 
+            if path == "/api/boost/purchase":
+                token_q = str(body.get("token") or "").strip()
+                tx_sig = str(body.get("tx_signature") or body.get("signature") or "").strip()
+                claim_tok = str(body.get("claim_token") or self.headers.get("X-Payment-Claim", "") or "")
+                if not token_q or not tx_sig:
+                    self._send_json(400, {"error": "token and tx_signature are required."})
+                    return
+                try:
+                    elig = app.engines.check_boost_eligibility(token_q, lang=lang)
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                if not elig.get("eligible"):
+                    self._send_json(403, {"ok": False, "error": elig.get("reason"), "eligibility": elig})
+                    return
+                if app.store.is_signature_used(tx_sig):
+                    self._send_json(409, {"error": "Replay rejected: transaction signature already used."})
+                    return
+
+                min_usdc = float(app.settings.spotlight_boost_usdc)
+                ver = verify_solana_payment(
+                    rpc_client=app.rpc,
+                    signature=tx_sig,
+                    expected_recipient=app.settings.effective_merchant_wallet,
+                    expected_usdc_mint=app.settings.usdc_mint,
+                    min_usdc=min_usdc,
+                    sol_price_usd=app.engines.get_sol_price_usd(),
+                    quote_lookup=lambda qid: app.store.cache_get(f"payquote:{qid}"),
+                    claim_token=claim_tok,
+                )
+                if not ver.get("verified"):
+                    self._send_json(402, {"verified": False, "error": ver.get("reason", "Payment verification failed.")})
+                    return
+
+                claimed = app.store.claim_payment_signature(
+                    signature=tx_sig,
+                    kind="spotlight_boost",
+                    payer=str(ver.get("payer") or "unknown"),
+                    amount_usdc=float(ver.get("amount_usdc") or min_usdc),
+                    endpoint="/api/boost/purchase",
+                    lang=lang,
+                )
+                if not claimed:
+                    self._send_json(409, {"error": "Replay rejected: transaction signature already used."})
+                    return
+
+                boost_rec = app.store.add_spotlight_boost(
+                    mint=elig["mint"],
+                    symbol=elig["symbol"],
+                    name=elig["name"],
+                    safety_score=int(elig["safety_score"]),
+                    swap_guard=elig["swap_guard"],
+                    price_usd=float(elig["price_usd"]),
+                    tvl_usd=float(elig["tvl_usd"]),
+                    volume_24h_usd=float(elig["volume_24h_usd"]),
+                    duration_hours=app.settings.spotlight_boost_hours,
+                    payer=str(ver.get("payer") or ""),
+                    tx_signature=tx_sig,
+                )
+                app.notifier.notify_revenue(
+                    "spotlight_boost",
+                    float(ver.get("amount_usdc") or min_usdc),
+                    str(ver.get("payer") or ""),
+                    f"Boost:{elig['symbol']}",
+                    lang,
+                    currency=str(ver.get("currency") or "SOL"),
+                    amount_sol=float(ver.get("amount_sol") or 0.0),
+                )
+                self._send_json(200, {"ok": True, "boost": boost_rec})
+                return
+
             if path == "/api/swap/build":
                 out_token = str(body.get("output_token") or body.get("token") or "SOL")
                 in_token = str(body.get("input_token") or "USDC")
@@ -1111,6 +1199,7 @@ def make_handler(app: AlphaGateApp):
                     "x402_polyquant": app.settings.x402_price_polyquant_usdc,
                     "credit_pack": app.settings.credit_pack_usdc,
                     "pro_monthly": app.settings.pro_monthly_usdc,
+                    "spotlight_boost": app.settings.spotlight_boost_usdc,
                 }
                 amount_usdc = float(plan_prices.get(plan, app.settings.credit_pack_usdc))
                 sol_price_usd = app.engines.get_sol_price_usd()

@@ -185,7 +185,34 @@ class AlphaGateEngines:
 
         fresh.sort(key=lambda x: (x["_heat"], x.get("updated_at", 0.0)), reverse=True)
         selected: list[dict[str, Any]] = []
-        for it in fresh[: max(1, int(limit))]:
+        seen_sel_mints: set[str] = set()
+
+        for b in self.store.list_active_spotlight_boosts()[: min(3, max(1, int(limit)))]:
+            bm = str(b.get("mint") or "").strip()
+            if not bm or bm in seen_sel_mints:
+                continue
+            seen_sel_mints.add(bm)
+            selected.append(
+                {
+                    "mint": bm,
+                    "symbol": b.get("symbol") or bm[:6],
+                    "name": b.get("name") or b.get("symbol") or bm[:6],
+                    "price_usd": _safe_float(b.get("price_usd")),
+                    "tvl_usd": _safe_float(b.get("tvl_usd")),
+                    "volume_24h_usd": _safe_float(b.get("volume_24h_usd")),
+                    "safety_score": int(b.get("safety_score") or 75),
+                    "is_new_pool": False,
+                    "is_boosted": True,
+                    "expires_at": b.get("expires_at"),
+                }
+            )
+
+        for it in fresh:
+            if len(selected) >= max(1, int(limit)):
+                break
+            if it.get("mint") in seen_sel_mints:
+                continue
+            seen_sel_mints.add(str(it.get("mint")))
             clean = dict(it)
             clean.pop("_heat", None)
             selected.append(clean)
@@ -193,9 +220,9 @@ class AlphaGateEngines:
         if len(selected) < limit:
             for sym_key in ("WIF", "BOME", "BONK", "NVDAx", "TSLAx", "JUP", "SOL"):
                 meta = KNOWN_TOKENS.get(sym_key.upper())
-                if not meta or meta["mint"] in seen_mints:
+                if not meta or meta["mint"] in seen_sel_mints:
                     continue
-                seen_mints.add(meta["mint"])
+                seen_sel_mints.add(meta["mint"])
                 selected.append(
                     {
                         "mint": meta["mint"],
@@ -370,6 +397,8 @@ class AlphaGateEngines:
             "lp_locked_pct": 0.0,
             "burner_whale_count": 0,
             "holders_snapshot": [],
+            "metadata_uri": None,
+            "bundler_host": None,
         }
         supply = None
         try:
@@ -385,6 +414,8 @@ class AlphaGateEngines:
                         "freeze_authority": mint_info.get("freeze_authority"),
                         "decimals": int(mint_info.get("decimals") if mint_info.get("decimals") is not None else 6),
                         "extensions": list(mint_info.get("extensions") or []),
+                        "metadata_uri": mint_info.get("metadata_uri"),
+                        "bundler_host": mint_info.get("bundler_host"),
                     }
                 )
                 supply = mint_info.get("supply")
@@ -476,6 +507,9 @@ class AlphaGateEngines:
             if rpc.get("freeze_authority"):
                 flags.append("freeze_authority_active")
                 penalty += 18
+            if rpc.get("bundler_host"):
+                flags.append("bundler_launcher_detected")
+                penalty += 10
         else:
             flags.append("onchain_unverified")
         if wash_flag:
@@ -545,6 +579,7 @@ class AlphaGateEngines:
             "raw_top10_pct": rpc.get("raw_top10_pct"),
             "lp_locked_pct": float(rpc.get("lp_locked_pct") or 0.0),
             "burner_whale_count": int(rpc.get("burner_whale_count") or 0),
+            "bundler_host": rpc.get("bundler_host"),
             "trade_size_usd": trade_size_usd,
             "est_exit_slippage_bps": est_slippage_bps,
             "kyle_lambda_bps_per_1k": kyle_lambda_bps_per_1k,
@@ -782,6 +817,7 @@ class AlphaGateEngines:
             "raw_top10_pct": core.get("raw_top10_pct"),
             "lp_locked_pct": core.get("lp_locked_pct", 0.0),
             "burner_whale_count": core.get("burner_whale_count", 0),
+            "bundler_host": core.get("bundler_host"),
             "est_exit_slippage_bps": core["est_exit_slippage_bps"],
             "kyle_lambda_bps_per_1k": core["kyle_lambda_bps_per_1k"],
             "risk_flag_keys": core["risk_flag_keys"],
@@ -803,6 +839,36 @@ class AlphaGateEngines:
         }
         preview["localized_summary"] = localize_audit_summary(preview, norm_lang)
         return preview
+
+    def check_boost_eligibility(self, token_query: str, lang: str = "en") -> dict[str, Any]:
+        """Only fully verified, non-BLOCK tokens with safety_score >= 70 can buy a 24h Spotlight Boost."""
+        rep = self.quick_risk_preview(token_query, lang=lang)
+        dq = rep.get("data_quality") or {}
+        score = int(rep.get("safety_score") or 0)
+        guard = str(rep.get("swap_guard") or "WARN")
+        eligible = bool(dq.get("fully_verified")) and guard != "BLOCK" and score >= 70
+        reason = ""
+        if not eligible:
+            reason = (
+                f"Rejected: {rep.get('symbol')} scored {score}/100 ({guard}). "
+                "Only fully on-chain verified tokens with Safety Score >= 70 (non-BLOCK) qualify for Spotlight Boost."
+            )
+        sol_px = max(5.0, self.get_sol_price_usd())
+        return {
+            "eligible": eligible,
+            "reason": reason,
+            "mint": rep["mint"],
+            "symbol": rep["symbol"],
+            "name": rep["name"],
+            "safety_score": score,
+            "swap_guard": guard,
+            "price_usd": rep["price_usd"],
+            "tvl_usd": rep["tvl_usd"],
+            "volume_24h_usd": rep["volume_24h_usd"],
+            "boost_price_usdc": self.settings.spotlight_boost_usdc,
+            "boost_price_sol": round(self.settings.spotlight_boost_usdc / sol_px, 6),
+            "boost_hours": self.settings.spotlight_boost_hours,
+        }
 
     def _jupiter_sell_quote_usdc(self, mint: str, amount_raw: int) -> dict[str, Any] | None:
         """Live Jupiter quote for selling `amount_raw` of `mint` into USDC (no transaction built)."""

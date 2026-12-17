@@ -10,6 +10,7 @@ from http.server import ThreadingHTTPServer
 
 from alphagate.app import AlphaGateApp, make_handler
 from alphagate.config import load_settings
+from alphagate.public_tg_bot import start_watchlist_monitor
 from alphagate.social_autopost import start_social_autoposter
 from alphagate.trending_seo import start_hourly_seo_harvester
 
@@ -24,6 +25,8 @@ def main() -> None:
             time.sleep(2.0)
             app.public_tg_bot.register_webhook()
         threading.Thread(target=_reg_wh, name="alphagate-tg-webhook-reg", daemon=True).start()
+    if app.public_tg_bot.enabled:
+        start_watchlist_monitor(app.public_tg_bot, interval_sec=600)
     if app.social_autopost.enabled and settings.social_autopost_enabled:
         start_social_autoposter(app.social_autopost, settings.social_autopost_interval_sec)
     else:

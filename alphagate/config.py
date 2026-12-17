@@ -81,6 +81,8 @@ class Settings:
     pro_monthly_usdc: float = 19.00
     pro_monthly_credits: int = 5000
     monthly_target_usdc: float = 220.00
+    spotlight_boost_usdc: float = 5.00
+    spotlight_boost_hours: int = 24
 
     gmgn_ref_code: str = ""
     trojan_ref_code: str = ""
@@ -267,6 +269,8 @@ def load_settings(env_file: Path | None = None) -> Settings:
         pro_monthly_usdc=_env_float(dotenv, "PRO_MONTHLY_USDC", 19.00),
         pro_monthly_credits=_env_int(dotenv, "PRO_MONTHLY_CREDITS", 5000),
         monthly_target_usdc=_env_float(dotenv, "MONTHLY_TARGET_USDC", 220.00),
+        spotlight_boost_usdc=_env_float(dotenv, "SPOTLIGHT_BOOST_USDC", 5.00),
+        spotlight_boost_hours=max(1, _env_int(dotenv, "SPOTLIGHT_BOOST_HOURS", 24)),
         gmgn_ref_code=_env_str(dotenv, "GMGN_REF_CODE", ""),
         trojan_ref_code=_env_str(dotenv, "TROJAN_REF_CODE", ""),
         axiom_ref_code=_env_str(dotenv, "AXIOM_REF_CODE", ""),

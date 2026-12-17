@@ -96,8 +96,21 @@ class AlphaGateStore:
                         value_json TEXT NOT NULL,
                         updated_at REAL NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS token_watches (
+                        chat_id TEXT NOT NULL,
+                        mint TEXT NOT NULL,
+                        symbol TEXT NOT NULL,
+                        baseline_tvl REAL NOT NULL DEFAULT 0.0,
+                        baseline_price REAL NOT NULL DEFAULT 0.0,
+                        baseline_guard TEXT NOT NULL DEFAULT 'WARN',
+                        lang TEXT NOT NULL DEFAULT 'en',
+                        last_alert_at REAL NOT NULL DEFAULT 0.0,
+                        created_at REAL NOT NULL,
+                        PRIMARY KEY (chat_id, mint)
+                    );
                     CREATE INDEX IF NOT EXISTS idx_revenue_created ON revenue_events(created_at);
                     CREATE INDEX IF NOT EXISTS idx_disc_symbol ON discovered_tokens(symbol);
+                    CREATE INDEX IF NOT EXISTS idx_watch_mint ON token_watches(mint);
                     """
                 )
             finally:
@@ -560,5 +573,195 @@ class AlphaGateStore:
                     (q, q),
                 ).fetchone()
                 return dict(row) if row else None
+            finally:
+                conn.close()
+
+    # ---------------- Self-Serve Spotlight Boosts ----------------
+
+    def list_active_spotlight_boosts(self) -> list[dict[str, Any]]:
+        raw = self.kv_get("spotlight_boosts")
+        if not isinstance(raw, list):
+            return []
+        now = time.time()
+        active = [b for b in raw if isinstance(b, dict) and float(b.get("expires_at") or 0.0) > now]
+        active.sort(key=lambda b: float(b.get("created_at") or 0.0), reverse=True)
+        return active
+
+    def add_spotlight_boost(
+        self,
+        mint: str,
+        symbol: str,
+        name: str,
+        safety_score: int,
+        swap_guard: str,
+        price_usd: float,
+        tvl_usd: float,
+        volume_24h_usd: float,
+        duration_hours: int,
+        payer: str,
+        tx_signature: str,
+    ) -> dict[str, Any]:
+        now = time.time()
+        dur_sec = max(3600, int(duration_hours or 24) * 3600)
+        existing = self.list_active_spotlight_boosts()
+        prev_exp = 0.0
+        kept: list[dict[str, Any]] = []
+        for item in existing:
+            if item.get("mint") == mint:
+                prev_exp = max(prev_exp, float(item.get("expires_at") or 0.0))
+            else:
+                kept.append(item)
+        expires_at = max(now, prev_exp) + dur_sec
+        rec = {
+            "mint": mint,
+            "symbol": symbol,
+            "name": name,
+            "safety_score": int(safety_score),
+            "swap_guard": swap_guard,
+            "price_usd": float(price_usd),
+            "tvl_usd": float(tvl_usd),
+            "volume_24h_usd": float(volume_24h_usd),
+            "payer": payer,
+            "tx_signature": tx_signature,
+            "created_at": now,
+            "expires_at": expires_at,
+            "is_boosted": True,
+        }
+        updated = [rec, *kept][:20]
+        self.kv_set("spotlight_boosts", updated)
+        return rec
+
+    # ---------------- Telegram Rug / LP Dump Watchlist ----------------
+
+    def upsert_token_watch(
+        self,
+        chat_id: str | int,
+        mint: str,
+        symbol: str,
+        tvl_usd: float,
+        price_usd: float,
+        swap_guard: str,
+        lang: str = "en",
+        max_per_chat: int = 5,
+    ) -> dict[str, Any]:
+        cid = str(chat_id)
+        now = time.time()
+        with self._lock:
+            conn = self._connect()
+            try:
+                exists = conn.execute(
+                    "SELECT 1 FROM token_watches WHERE chat_id = ? AND mint = ?",
+                    (cid, mint),
+                ).fetchone()
+                cnt_row = conn.execute(
+                    "SELECT COUNT(*) AS c FROM token_watches WHERE chat_id = ?",
+                    (cid,),
+                ).fetchone()
+                cur_cnt = int(cnt_row["c"]) if cnt_row else 0
+                if not exists and cur_cnt >= max_per_chat:
+                    return {"ok": False, "reason": "limit_reached", "limit": max_per_chat, "count": cur_cnt}
+                conn.execute(
+                    """
+                    INSERT INTO token_watches (chat_id, mint, symbol, baseline_tvl, baseline_price, baseline_guard, lang, last_alert_at, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 0.0, ?)
+                    ON CONFLICT(chat_id, mint) DO UPDATE SET
+                        symbol = excluded.symbol,
+                        baseline_tvl = excluded.baseline_tvl,
+                        baseline_price = excluded.baseline_price,
+                        baseline_guard = excluded.baseline_guard,
+                        lang = excluded.lang
+                    """,
+                    (cid, mint, symbol, float(tvl_usd), float(price_usd), str(swap_guard), lang, now),
+                )
+                new_cnt = cur_cnt if exists else cur_cnt + 1
+                return {"ok": True, "count": new_cnt, "already_existed": bool(exists)}
+            finally:
+                conn.close()
+
+    def remove_token_watch(self, chat_id: str | int, target: str) -> int:
+        cid = str(chat_id)
+        t = (target or "").strip()
+        if not t:
+            return 0
+        with self._lock:
+            conn = self._connect()
+            try:
+                if t.lower() == "all":
+                    cur = conn.execute("DELETE FROM token_watches WHERE chat_id = ?", (cid,))
+                else:
+                    cur = conn.execute(
+                        "DELETE FROM token_watches WHERE chat_id = ? AND (mint = ? OR UPPER(symbol) = UPPER(?))",
+                        (cid, t, t.lstrip("$")),
+                    )
+                return int(cur.rowcount or 0)
+            finally:
+                conn.close()
+
+    def list_chat_watches(self, chat_id: str | int) -> list[dict[str, Any]]:
+        cid = str(chat_id)
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT chat_id, mint, symbol, baseline_tvl, baseline_price, baseline_guard, lang, last_alert_at, created_at
+                    FROM token_watches
+                    WHERE chat_id = ?
+                    ORDER BY created_at DESC
+                    """,
+                    (cid,),
+                ).fetchall()
+                return [dict(r) for r in rows]
+            finally:
+                conn.close()
+
+    def list_all_watched_mints(self, limit: int = 30) -> list[str]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT DISTINCT mint FROM token_watches ORDER BY created_at DESC LIMIT ?",
+                    (max(1, int(limit)),),
+                ).fetchall()
+                return [str(r["mint"]) for r in rows]
+            finally:
+                conn.close()
+
+    def list_watchers_for_mint(self, mint: str) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT chat_id, mint, symbol, baseline_tvl, baseline_price, baseline_guard, lang, last_alert_at, created_at
+                    FROM token_watches
+                    WHERE mint = ?
+                    """,
+                    (mint,),
+                ).fetchall()
+                return [dict(r) for r in rows]
+            finally:
+                conn.close()
+
+    def update_watch_after_alert(
+        self,
+        chat_id: str | int,
+        mint: str,
+        new_tvl: float,
+        new_price: float,
+        new_guard: str,
+    ) -> None:
+        now = time.time()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    UPDATE token_watches
+                    SET baseline_tvl = ?, baseline_price = ?, baseline_guard = ?, last_alert_at = ?
+                    WHERE chat_id = ? AND mint = ?
+                    """,
+                    (float(new_tvl), float(new_price), str(new_guard), now, str(chat_id), mint),
+                )
             finally:
                 conn.close()

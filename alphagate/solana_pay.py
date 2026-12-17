@@ -38,6 +38,15 @@ KNOWN_DEX_LP_PROGRAMS: dict[str, str] = {
     "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc": "Orca Whirlpool LP",
 }
 
+KNOWN_BUNDLER_URI_HOSTS: tuple[str, ...] = (
+    "uxento.io",
+    "rapidlaunch",
+    "vamp.fun",
+    "slerf.tools",
+    "smithii.io",
+    "tokentool",
+)
+
 _ED25519_P = (1 << 255) - 19
 _ED25519_D = (-121665 * pow(121666, _ED25519_P - 2, _ED25519_P)) % _ED25519_P
 
@@ -417,6 +426,12 @@ class SolanaRPCClient:
         info = ((value.get("data") or {}).get("parsed") or {}).get("info") or {}
         raw_exts = info.get("extensions") or []
         ext_names = [str(e.get("extension")) for e in raw_exts if isinstance(e, dict) and e.get("extension")]
+        meta_uri = ""
+        for ext_item in raw_exts:
+            if isinstance(ext_item, dict) and ext_item.get("extension") == "tokenMetadata":
+                meta_uri = str(((ext_item.get("state") or {}).get("uri") or "")).strip()
+                break
+        bundler_host = next((h for h in KNOWN_BUNDLER_URI_HOSTS if meta_uri and h in meta_uri.lower()), None)
         return {
             "mint": mint_address,
             "onchain_rpc_verified": True,
@@ -427,6 +442,8 @@ class SolanaRPCClient:
             "decimals": info.get("decimals"),
             "supply": info.get("supply"),
             "extensions": ext_names,
+            "metadata_uri": meta_uri or None,
+            "bundler_host": bundler_host,
         }
 
     def get_top10_whale_pct(self, mint_address: str, supply_raw: str | int | None = None) -> float | None:

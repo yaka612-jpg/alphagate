@@ -1393,6 +1393,179 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertIn("bazaar", chal["extensions"])
         self.assertIn("schema", chal["extensions"]["bazaar"])
 
+    def test_27_bundler_metadata_uri_fingerprint_detection(self) -> None:
+        from alphagate.solana_pay import SolanaRPCClient
+
+        bundler_mint = b58encode(b"\x66" * 32)
+
+        class _BundlerRPC(SolanaRPCClient):
+            def __init__(self) -> None:
+                super().__init__("http://127.0.0.1:1")
+
+            def call(self, method: str, params: list[Any] | None = None) -> Any:
+                if method == "getAccountInfo":
+                    return {
+                        "value": {
+                            "owner": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+                            "data": {
+                                "parsed": {
+                                    "info": {
+                                        "decimals": 6,
+                                        "supply": "1000000000",
+                                        "mintAuthority": None,
+                                        "freezeAuthority": None,
+                                        "extensions": [
+                                            {
+                                                "extension": "tokenMetadata",
+                                                "state": {"uri": "https://meta.uxento.io/data/abc-123"},
+                                            }
+                                        ],
+                                    }
+                                }
+                            },
+                        }
+                    }
+                if method == "getTokenLargestAccounts":
+                    return {"value": [{"address": "ATA1", "amount": "50000000", "decimals": 6, "uiAmount": 50.0}]}
+                return None
+
+        eng = AlphaGateEngines(
+            self.settings,
+            self.store,
+            rpc_client=_BundlerRPC(),
+            market_fetcher=_mock_market_fetcher,
+            swap_builder=_mock_swap_builder,
+            quote_fetcher=_mock_quote_fetcher,
+        )
+        rep = eng.quick_risk_preview(bundler_mint, lang="zh-TW")
+        self.assertEqual(rep["bundler_host"], "uxento.io")
+        self.assertIn("bundler_launcher_detected", rep["risk_flag_keys"])
+        self.assertLessEqual(rep["safety_score"], 90)
+
+    def test_28_self_serve_spotlight_boost_eligibility_guard_and_purchase(self) -> None:
+        # 1. Trap token is ineligible (403 on purchase, eligible=False on check)
+        st_bad, _, raw_bad = self._req(f"/api/boost/check?token={TRAP_MINT}")
+        self.assertEqual(st_bad, 200)
+        self.assertFalse(json.loads(raw_bad)["eligible"])
+
+        st_rej, _, _ = self._req(
+            "/api/boost/purchase",
+            method="POST",
+            body={"token": TRAP_MINT, "tx_signature": "5BoostTrapRejectSig111111111111111111111111111111111111111111"},
+        )
+        self.assertEqual(st_rej, 403)
+
+        # 2. Safe verified BONK is eligible -> build quote + pay + appears #1 in /api/seo/trending
+        bonk_mint = KNOWN_TOKENS["BONK"]["mint"]
+        st_ok, _, raw_ok = self._req(f"/api/boost/check?token={bonk_mint}")
+        self.assertEqual(st_ok, 200)
+        elig = json.loads(raw_ok)
+        self.assertTrue(elig["eligible"])
+        self.assertEqual(elig["boost_price_usdc"], 5.0)
+
+        st_tx, _, raw_tx = self._req(
+            "/api/pay/build-tx",
+            method="POST",
+            body={"plan": "spotlight_boost", "currency": "SOL", "payer": TEST_PAYER},
+        )
+        self.assertEqual(st_tx, 200)
+        tx_pack = json.loads(raw_tx)
+        self.assertEqual(tx_pack["amount_usdc"], 5.0)
+
+        boost_sig = "5BoostValidSolPaymentSig22222222222222222222222222222222222222"
+        self.rpc.register_sol_tx(boost_sig, 0.0, memo=tx_pack["memo"], lamports_exact=int(tx_pack["lamports"]))
+
+        st_buy, _, raw_buy = self._req(
+            "/api/boost/purchase",
+            method="POST",
+            headers={"X-Payment-Claim": tx_pack["claim_token"]},
+            body={"token": bonk_mint, "tx_signature": boost_sig},
+        )
+        self.assertEqual(st_buy, 200)
+        buy_res = json.loads(raw_buy)
+        self.assertTrue(buy_res["ok"])
+        self.assertTrue(buy_res["boost"]["is_boosted"])
+
+        # Appears first in spotlight_tokens
+        st_tr, _, raw_tr = self._req("/api/seo/trending")
+        self.assertEqual(st_tr, 200)
+        spots = json.loads(raw_tr)["spotlight_tokens"]
+        self.assertEqual(spots[0]["mint"], bonk_mint)
+        self.assertTrue(spots[0]["is_boosted"])
+
+    def test_29_telegram_watchlist_commands_callbacks_and_rug_drop_alerts(self) -> None:
+        from alphagate.public_tg_bot import PublicTelegramCheckBot, format_tg_report_card
+
+        bonk_mint = KNOWN_TOKENS["BONK"]["mint"]
+        self.settings.gmgn_ref_code = "kuRAWlRb"
+
+        # 1. Report card includes Watch Rug / LP Drop Alert callback button
+        rep = self.engines.quick_risk_preview("BONK", lang="zh-TW")
+        _, mk = format_tg_report_card(rep, "zh-TW", self.settings.public_base_url)
+        self.assertIn(f"watch:{bonk_mint}", json.dumps(mk))
+
+        sent: list[tuple[Any, str, Any]] = []
+        bot = PublicTelegramCheckBot(
+            self.settings,
+            self.engines,
+            sender_fn=lambda cid, txt, m: (sent.append((cid, txt, m)) or True),
+            store=self.store,
+        )
+
+        # 2. Callback query watch:<mint> subscribes user
+        r_cb = bot.handle_update(
+            {
+                "callback_query": {
+                    "id": "cb_1",
+                    "from": {"id": 9001, "language_code": "zh-HK"},
+                    "message": {"chat": {"id": 9001, "type": "private"}},
+                    "data": f"watch:{bonk_mint}",
+                }
+            }
+        )
+        self.assertEqual(r_cb["action"], "cb_watch")
+        self.assertTrue(r_cb["ok"])
+        self.assertEqual(len(self.store.list_chat_watches(9001)), 1)
+
+        # 3. /watchlist command lists the watched token
+        sent.clear()
+        r_wl = bot.handle_update(
+            {"message": {"message_id": 21, "chat": {"id": 9001, "type": "private"}, "from": {"id": 9001}, "text": "/watchlist"}}
+        )
+        self.assertEqual(r_wl["count"], 1)
+        self.assertIn("BONK", sent[-1][1])
+
+        # 4. Simulate 60% LP drop -> sweep sends emergency alert with GMGN kuRAWlRb & Emergency Sell link
+        self.store.cache_set(
+            f"pool:{bonk_mint}",
+            {
+                "symbol": "BONK",
+                "name": "Bonk",
+                "price_usd": 0.000010,
+                "tvl_usd": 5_000_000.0,
+                "volume_24h_usd": 9_500_000.0,
+                "buys_24h": 100,
+                "sells_24h": 900,
+                "pool_address": "PoolSafe111",
+                "data_source": "live",
+            },
+            ttl_sec=60.0,
+        )
+        sent.clear()
+        sweep = bot.run_watchlist_alert_sweep()
+        self.assertEqual(sweep["alerts_sent"], 1)
+        alert_txt, alert_mk = sent[-1][1], json.dumps(sent[-1][2])
+        self.assertIn("Pool TVL dropped", alert_txt)
+        self.assertIn("side=SELL", alert_mk)
+        self.assertIn(f"kuRAWlRb_{bonk_mint}", alert_mk)
+
+        # 5. /unwatch removes it
+        r_un = bot.handle_update(
+            {"message": {"message_id": 22, "chat": {"id": 9001, "type": "private"}, "from": {"id": 9001}, "text": "/unwatch BONK"}}
+        )
+        self.assertEqual(r_un["removed"], 1)
+        self.assertEqual(len(self.store.list_chat_watches(9001)), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

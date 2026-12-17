@@ -194,6 +194,8 @@ input, select {
 .chip.btn-chip { cursor: pointer; }
 .chip.btn-chip:hover { border-color: var(--accent); color: #fff; }
 .chip.btn-chip.active-chip { border-color: var(--primary); color: #fff; background: rgba(16, 185, 129, 0.18); }
+.chip.boosted-chip { border-color: rgba(250, 204, 21, 0.65); color: #fde047; background: rgba(250, 204, 21, 0.12); }
+.chip.boost-cta-chip { border-style: dashed; border-color: rgba(56, 189, 248, 0.55); color: #7dd3fc; }
 .chip.allow { color: var(--primary); border-color: rgba(16, 185, 129, 0.5); background: rgba(16, 185, 129, 0.1); }
 .chip.warn { color: var(--warn); border-color: rgba(245, 158, 11, 0.5); background: rgba(245, 158, 11, 0.1); }
 .chip.block { color: var(--danger); border-color: rgba(239, 68, 68, 0.5); background: rgba(239, 68, 68, 0.1); }

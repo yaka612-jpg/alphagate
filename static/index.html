@@ -16,6 +16,7 @@
         <a class="btn secondary small" href="https://x.com/AlphaGateSol" target="_blank" rel="noopener">𝕏 @AlphaGateSol</a>
         <a class="btn secondary small" href="https://t.me/AlphaGateAlerts" target="_blank" rel="noopener">📢 Alerts</a>
         <a class="btn secondary small" href="https://t.me/AlphaGateSol_bot" target="_blank" rel="noopener">🤖 Bot</a>
+        <button id="btn-open-boost-modal" class="btn secondary small" type="button">🚀 Boost</button>
         <button id="btn-open-api-modal" class="btn secondary small" type="button">🔑 API / x402</button>
         <select id="lang-select" class="lang-select" aria-label="Language"></select>
         <button id="btn-connect-wallet" class="btn secondary small" type="button">🔗 Connect Wallet</button>
@@ -46,6 +47,7 @@
     <a href="https://x.com/AlphaGateSol" target="_blank" rel="noopener">𝕏 @AlphaGateSol</a> ·
     <a href="https://t.me/AlphaGateAlerts" target="_blank" rel="noopener">📢 Alerts (@AlphaGateAlerts)</a> ·
     <a href="https://t.me/AlphaGateSol_bot" target="_blank" rel="noopener">🤖 Bot (@AlphaGateSol_bot)</a> ·
+    <a href="#boost" id="footer-open-boost-modal">🚀 Boost Safe Coin ($5)</a> ·
     <a href="#api-keys" id="footer-open-api-modal">🔑 Buy API Key ($10 / $19)</a> ·
     <a href="/.well-known/mcp.json" target="_blank">Bot / MCP API (x402)</a> ·
     <a href="/.well-known/x402.json" target="_blank">x402 Manifest</a> ·
@@ -136,6 +138,29 @@ POST https://alphagate402.xyz/mcp</div>
         </div>
         <div id="wsol-ata-status" class="muted mt-12 hidden" style="font-size:0.8rem"></div>
       </details>
+    </div>
+  </div>
+
+  <div id="boost-storefront-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card wallet-modal-card">
+      <div class="card-head">
+        <h3>🚀 Verified Safe Token Spotlight Boost</h3>
+        <button id="btn-close-boost-modal" class="btn secondary small" type="button">✕ Close</button>
+      </div>
+      <p class="muted" style="margin:0 0 10px;font-size:0.84rem">
+        Feature your Solana token at the top of AlphaGate Homepage &amp; Telegram <code>/trending</code> for <strong>24 hours ($5 USDC or ~SOL)</strong>.
+        Strict safety gate: only fully verified coins with <strong>Safety Score ≥ 70</strong> (non-BLOCK) qualify.
+      </p>
+      <div class="row">
+        <input id="boost-token-input" type="text" placeholder="Paste Solana Mint address (e.g. DezX...)" />
+        <button id="btn-boost-check" class="btn secondary small" type="button">🔍 Check Eligibility</button>
+      </div>
+      <div id="boost-elig-box" class="pay-box hidden" style="font-size:0.84rem"></div>
+      <div id="boost-pay-actions" class="row hidden" style="margin-top:10px">
+        <button class="btn primary small" id="btn-boost-pay-sol" type="button">👻 Pay SOL (~$5)</button>
+        <button class="btn secondary small" id="btn-boost-pay-usdc" type="button">💵 Pay 5 USDC</button>
+      </div>
+      <div id="boost-status-box" class="muted mt-12 hidden" style="font-size:0.82rem"></div>
     </div>
   </div>
 

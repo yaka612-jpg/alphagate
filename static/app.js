@@ -509,10 +509,14 @@
     chips.innerHTML = "";
     (tokens || []).forEach((tok) => {
       const btn = document.createElement("span");
-      btn.className = "chip btn-chip" + (activeMint && tok.mint === activeMint ? " active-chip" : "");
+      btn.className =
+        "chip btn-chip" +
+        (tok.is_boosted ? " boosted-chip" : "") +
+        (activeMint && tok.mint === activeMint ? " active-chip" : "");
       const volTag = Number(tok.volume_24h_usd || 0) >= 1000 ? ` · ${fmtUsd(tok.volume_24h_usd)}` : "";
-      btn.textContent = `${tok.is_new_pool ? "🔥 " : ""}${tok.symbol}${volTag}`;
-      btn.title = `${tok.name || tok.symbol} (${tok.mint})`;
+      const prefix = tok.is_boosted ? "⚡ " : (tok.is_new_pool ? "🔥 " : "");
+      btn.textContent = `${prefix}${tok.symbol}${volTag}`;
+      btn.title = `${tok.name || tok.symbol} (${tok.mint})${tok.is_boosted ? " · Sponsored Verified Boost" : ""}`;
       btn.onclick = () => {
         $("token-input").value = tok.symbol;
         activeTokenMint = tok.mint;
@@ -521,6 +525,11 @@
       };
       chips.appendChild(btn);
     });
+    const boostCta = document.createElement("span");
+    boostCta.className = "chip btn-chip boost-cta-chip";
+    boostCta.textContent = "+ 🚀 Boost Safe Coin ($5)";
+    boostCta.onclick = () => openBoostModal(activeTokenMint || "");
+    chips.appendChild(boostCta);
   }
 
   async function loadI18n(lang) {
@@ -1265,6 +1274,116 @@
     };
     renderSwapSide();
   }
+
+  // Self-Serve $5 Verified Safe Token Spotlight Boost Modal
+  const boostModal = $("boost-storefront-modal");
+  let verifiedBoostMint = "";
+  function openBoostModal(prefill = "") {
+    if (!boostModal) return;
+    boostModal.classList.remove("hidden");
+    const inp = $("boost-token-input");
+    if (inp && (prefill || activeTokenMint) && !inp.value.trim()) {
+      inp.value = prefill || activeTokenMint;
+    }
+    if ($("boost-elig-box")) $("boost-elig-box").classList.add("hidden");
+    if ($("boost-pay-actions")) $("boost-pay-actions").classList.add("hidden");
+    if ($("boost-status-box")) $("boost-status-box").classList.add("hidden");
+  }
+  function closeBoostModal() {
+    if (boostModal) boostModal.classList.add("hidden");
+  }
+  if ($("btn-open-boost-modal")) $("btn-open-boost-modal").onclick = () => openBoostModal(activeTokenMint || "");
+  if ($("footer-open-boost-modal")) {
+    $("footer-open-boost-modal").onclick = (ev) => {
+      ev.preventDefault();
+      openBoostModal(activeTokenMint || "");
+    };
+  }
+  if ($("btn-close-boost-modal")) $("btn-close-boost-modal").onclick = closeBoostModal;
+  if (boostModal) {
+    boostModal.onclick = (ev) => {
+      if (ev.target === boostModal) closeBoostModal();
+    };
+  }
+  if ($("btn-boost-check")) {
+    $("btn-boost-check").onclick = async () => {
+      const tok = ($("boost-token-input")?.value || "").trim();
+      const box = $("boost-elig-box");
+      const acts = $("boost-pay-actions");
+      if (!box) return;
+      box.classList.remove("hidden");
+      if (acts) acts.classList.add("hidden");
+      if (!tok) {
+        box.textContent = "Please paste a Solana Mint address or symbol.";
+        return;
+      }
+      box.textContent = "⏳ Running on-chain safety verification...";
+      const r = await fetch(`/api/boost/check?token=${encodeURIComponent(tok)}&lang=${encodeURIComponent(currentLang)}`);
+      const j = await r.json();
+      if (!r.ok) {
+        box.textContent = `⚠️ ${j.error || "Token lookup failed."}`;
+        return;
+      }
+      if (!j.eligible) {
+        verifiedBoostMint = "";
+        box.innerHTML = `🚨 <strong>Not Eligible:</strong> ${esc(j.reason || "Score below 70 or unverified.")}`;
+        return;
+      }
+      verifiedBoostMint = j.mint;
+      box.innerHTML = `✅ <strong>${esc(j.symbol)} Eligible (${esc(j.safety_score)}/100 · ${esc(j.swap_guard)})</strong><br/><span class="muted">24h Verified Spotlight Placement · $${Number(j.boost_price_usdc || 5).toFixed(2)} USDC (~${Number(j.boost_price_sol || 0.09).toFixed(4)} SOL)</span>`;
+      if (acts) acts.classList.remove("hidden");
+    };
+  }
+  async function runBoostCheckout(currency = "SOL") {
+    const st = $("boost-status-box");
+    if (!st || !verifiedBoostMint) return;
+    st.classList.remove("hidden");
+    try {
+      st.textContent = "🔗 Connecting Solana wallet...";
+      const conn = await ensureWalletConnected();
+      if (!conn) {
+        st.textContent = "Wallet connection cancelled.";
+        return;
+      }
+      st.textContent = `⚡ Building Spotlight Boost (${currency}) transaction...`;
+      const bRes = await fetch("/api/pay/build-tx", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ plan: "spotlight_boost", currency, payer: conn.pubkey, lang: currentLang }),
+      });
+      const bData = await bRes.json();
+      if (!bRes.ok || !bData.transaction) {
+        st.textContent = `⚠️ ${bData.error || "Could not build boost tx (try Pay SOL)."}`;
+        return;
+      }
+      st.textContent = `${conn.wallet.emoji || "🔗"} Please approve in ${conn.wallet.name}...`;
+      const txSig = await conn.wallet.signAndSendBase64(bData.transaction);
+      if (!txSig) {
+        st.textContent = "⚠️ Wallet did not return a signature.";
+        return;
+      }
+      for (let attempt = 1; attempt <= 14; attempt++) {
+        st.textContent = `⏳ Confirming boost on Solana (${attempt}/14)...`;
+        await new Promise((r) => setTimeout(r, 1700));
+        const pRes = await fetch("/api/boost/purchase", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Payment-Claim": bData.claim_token || "" },
+          body: JSON.stringify({ token: verifiedBoostMint, tx_signature: txSig, claim_token: bData.claim_token || "", lang: currentLang }),
+        });
+        if (pRes.ok) {
+          const pData = await pRes.json();
+          st.innerHTML = `✅ <strong>${esc(pData.boost?.symbol || "Token")} is now LIVE in Spotlight for 24h!</strong>`;
+          loadTrendingSpotlight();
+          return;
+        }
+      }
+      st.innerHTML = `⏳ Payment sent (<code>${esc(txSig)}</code>) — wait 5s and refresh.`;
+    } catch (err) {
+      st.textContent = `Wallet: ${err?.message || err}`;
+    }
+  }
+  if ($("btn-boost-pay-sol")) $("btn-boost-pay-sol").onclick = () => runBoostCheckout("SOL");
+  if ($("btn-boost-pay-usdc")) $("btn-boost-pay-usdc").onclick = () => runBoostCheckout("USDC");
 
   // Developer API Key & x402 Storefront Modal
   const apiModal = $("api-storefront-modal");

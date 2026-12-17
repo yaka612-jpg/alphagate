@@ -13,6 +13,8 @@ import json
 import os
 import re
 import ssl
+import threading
+import time
 import urllib.parse
 import urllib.request
 from typing import Any, Callable
@@ -134,6 +136,8 @@ def format_tg_report_card(
             ]
         )
     rows_kb.append(row1)
+    if mint and len(f"watch:{mint}") <= 64:
+        rows_kb.append([{"text": "🔔 Watch Rug / LP Drop Alert", "callback_data": f"watch:{mint}"}])
     rows_kb.append(
         [
             {"text": "📊 DexScreener", "url": f"https://dexscreener.com/solana/{mint}"},
@@ -208,7 +212,7 @@ class PublicTelegramCheckBot:
             {
                 "url": wh_url,
                 "secret_token": self.webhook_secret,
-                "allowed_updates": ["message"],
+                "allowed_updates": ["message", "callback_query"],
                 "drop_pending_updates": False,
             },
         )
@@ -219,6 +223,9 @@ class PublicTelegramCheckBot:
                     {"command": "start", "description": "Free Solana Safety Check & Safe Swap"},
                     {"command": "trending", "description": "Top 5 hot new Solana coins right now"},
                     {"command": "check", "description": "Check a token symbol or Mint address"},
+                    {"command": "watch", "description": "Get alert if LP drops >35% or rug triggers"},
+                    {"command": "watchlist", "description": "List your watched Solana tokens"},
+                    {"command": "unwatch", "description": "Stop watching a token (or /unwatch all)"},
                     {"command": "setref", "description": "Group Admins: 50/50 GMGN & Trojan fee rev-share"},
                 ]
             },
@@ -279,7 +286,59 @@ class PublicTelegramCheckBot:
                 override["trojan"] = g_trojan
         return build_partner_trade_links(self.settings, mint, group_override=override)
 
+    def _subscribe_watch(self, chat_id: Any, token_q: str, lang: str) -> tuple[bool, str]:
+        if self.store is None:
+            return False, "Watchlist store unavailable."
+        try:
+            rep = self.engines.quick_risk_preview(token_q, lang=lang)
+        except Exception:
+            return False, f"⚠️ Could not find Solana token '{token_q[:24]}'."
+        res = self.store.upsert_token_watch(
+            chat_id=chat_id,
+            mint=rep["mint"],
+            symbol=rep["symbol"],
+            tvl_usd=float(rep.get("tvl_usd") or 0.0),
+            price_usd=float(rep.get("price_usd") or 0.0),
+            swap_guard=str(rep.get("swap_guard") or "WARN"),
+            lang=lang,
+            max_per_chat=5,
+        )
+        if not res.get("ok"):
+            return False, f"⚠️ Watchlist limit reached ({res.get('limit', 5)} tokens max). Use /unwatch <symbol> first."
+        return (
+            True,
+            f"🔔 Watching ${rep['symbol']} ({rep['safety_score']}/100 · TVL {_fmt_usd(rep.get('tvl_usd', 0))}). "
+            "You'll get an instant alert if LP drops ≥35%, price crashes ≥45%, or guard turns BLOCK. (/watchlist)",
+        )
+
     def handle_update(self, update: dict[str, Any]) -> dict[str, Any]:
+        cb = update.get("callback_query")
+        if isinstance(cb, dict):
+            cb_id = cb.get("id")
+            data_s = str(cb.get("data") or "").strip()
+            cb_msg = cb.get("message") or {}
+            chat_id = (cb_msg.get("chat") or {}).get("id")
+            from_u = cb.get("from") or {}
+            lang = resolve_lang(accept_language=str(from_u.get("language_code") or "en"))
+            if chat_id is None:
+                return {"handled": False, "reason": "cb_no_chat"}
+            if data_s.startswith("watch:"):
+                mint_arg = data_s.split(":", 1)[1].strip()
+                ok, msg_txt = self._subscribe_watch(chat_id, mint_arg, lang)
+                if cb_id and self.settings.public_tg_bot_token:
+                    self._api_call("answerCallbackQuery", {"callback_query_id": cb_id, "text": msg_txt[:180], "show_alert": not ok})
+                self.send_message(chat_id, msg_txt)
+                return {"handled": True, "action": "cb_watch", "ok": ok, "mint": mint_arg}
+            if data_s.startswith("unwatch:"):
+                mint_arg = data_s.split(":", 1)[1].strip()
+                removed = self.store.remove_token_watch(chat_id, mint_arg) if self.store else 0
+                ack = f"🔕 Stopped watching ({removed} removed)." if removed else "Token was not in your watchlist."
+                if cb_id and self.settings.public_tg_bot_token:
+                    self._api_call("answerCallbackQuery", {"callback_query_id": cb_id, "text": ack[:180]})
+                self.send_message(chat_id, ack)
+                return {"handled": True, "action": "cb_unwatch", "removed": removed}
+            return {"handled": False, "reason": "unknown_callback"}
+
         msg = update.get("message") or {}
         if not isinstance(msg, dict):
             return {"handled": False, "reason": "no_message"}
@@ -325,10 +384,51 @@ class PublicTelegramCheckBot:
             lines = ["🔥 Live Trending New Solana Coins (24h Vol):"]
             kb: list[list[dict[str, str]]] = []
             for idx, tok in enumerate(spots, 1):
-                lines.append(f"{idx}. ${tok['symbol']} — Vol {_fmt_usd(tok.get('volume_24h_usd', 0))} | TVL {_fmt_usd(tok.get('tvl_usd', 0))}")
+                tag = "⚡ [Verified Boost] " if tok.get("is_boosted") else ""
+                lines.append(f"{idx}. {tag}${tok['symbol']} — Vol {_fmt_usd(tok.get('volume_24h_usd', 0))} | TVL {_fmt_usd(tok.get('tvl_usd', 0))}")
                 kb.append([{"text": f"🔍 Check & Swap ${tok['symbol']}", "url": f"{base}/{lang}?token={tok['mint']}"}])
             self.send_message(chat_id, "\n".join(lines), reply_markup={"inline_keyboard": kb}, reply_to_message_id=msg_id)
             return {"handled": True, "action": "trending", "count": len(spots)}
+
+        if cmd == "/watch":
+            parts = text.split(None, 1)
+            if len(parts) < 2:
+                self.send_message(chat_id, "Usage: /watch <Solana Mint or Symbol> (e.g. /watch BONK)", reply_to_message_id=msg_id)
+                return {"handled": True, "action": "watch_usage"}
+            arg = parts[1].strip()
+            tok_q = extract_solana_mint_from_text(arg) or arg.lstrip("$").split()[0]
+            ok, msg_txt = self._subscribe_watch(chat_id, tok_q, lang)
+            self.send_message(chat_id, msg_txt, reply_to_message_id=msg_id)
+            return {"handled": True, "action": "watch", "ok": ok}
+
+        if cmd == "/unwatch":
+            if self.store is None:
+                return {"handled": False, "reason": "no_store"}
+            parts = text.split(None, 1)
+            if len(parts) < 2:
+                self.send_message(chat_id, "Usage: /unwatch <Symbol or Mint> or /unwatch all", reply_to_message_id=msg_id)
+                return {"handled": True, "action": "unwatch_usage"}
+            target = parts[1].strip()
+            removed = self.store.remove_token_watch(chat_id, target)
+            self.send_message(
+                chat_id,
+                f"🔕 Removed {removed} token(s) from your watchlist." if removed else f"No matching token '{target[:24]}' in watchlist.",
+                reply_to_message_id=msg_id,
+            )
+            return {"handled": True, "action": "unwatch", "removed": removed}
+
+        if cmd == "/watchlist":
+            if self.store is None:
+                return {"handled": False, "reason": "no_store"}
+            watches = self.store.list_chat_watches(chat_id)
+            if not watches:
+                self.send_message(chat_id, "📭 Your watchlist is empty. Paste any Solana CA or run /watch <mint> to monitor LP drops.", reply_to_message_id=msg_id)
+                return {"handled": True, "action": "watchlist", "count": 0}
+            w_lines = ["🔔 Your Monitored Solana Tokens:"]
+            for idx, w in enumerate(watches, 1):
+                w_lines.append(f"{idx}. ${w['symbol']} ({w['baseline_guard']} · TVL {_fmt_usd(w['baseline_tvl'])}) — /unwatch {w['symbol']}")
+            self.send_message(chat_id, "\n".join(w_lines), reply_to_message_id=msg_id)
+            return {"handled": True, "action": "watchlist", "count": len(watches)}
 
         if cmd == "/setref":
             if chat_type not in ("group", "supergroup"):
@@ -418,3 +518,87 @@ class PublicTelegramCheckBot:
                 is_auto=False,
             )
         return {"handled": True, "action": "check", "symbol": rep["symbol"], "mint": rep["mint"]}
+
+    def run_watchlist_alert_sweep(self) -> dict[str, int]:
+        """Poll watched mints and alert subscribers if LP drops >=35%, price crashes >=45%, or guard turns BLOCK."""
+        if self.store is None:
+            return {"mints_checked": 0, "alerts_sent": 0}
+        mints = self.store.list_all_watched_mints(limit=30)
+        alerts_sent = 0
+        now = time.time()
+        base = self.settings.public_base_url.rstrip("/")
+
+        for mint in mints:
+            try:
+                rep = self.engines.quick_risk_preview(mint, lang="en")
+            except Exception:
+                continue
+            dq = rep.get("data_quality") or {}
+            if not dq.get("market_verified"):
+                continue
+            cur_tvl = float(rep.get("tvl_usd") or 0.0)
+            cur_px = float(rep.get("price_usd") or 0.0)
+            cur_guard = str(rep.get("swap_guard") or "WARN")
+            sym = str(rep.get("symbol") or mint[:6])
+            plinks = build_partner_trade_links(self.settings, mint)
+
+            for w in self.store.list_watchers_for_mint(mint):
+                if now - float(w.get("last_alert_at") or 0.0) < 14400.0:
+                    continue
+                base_tvl = float(w.get("baseline_tvl") or 0.0)
+                base_px = float(w.get("baseline_price") or 0.0)
+                base_guard = str(w.get("baseline_guard") or "WARN")
+
+                tvl_drop = ((base_tvl - cur_tvl) / base_tvl * 100.0) if base_tvl >= 3000.0 else 0.0
+                px_drop = ((base_px - cur_px) / base_px * 100.0) if base_px > 0.0 else 0.0
+                guard_flipped = (cur_guard == "BLOCK" and base_guard != "BLOCK")
+
+                reasons: list[str] = []
+                if guard_flipped:
+                    reasons.append("🚨 Guard flipped to BLOCK (critical trap detected)")
+                if tvl_drop >= 35.0:
+                    reasons.append(f"💧 Pool TVL dropped -{tvl_drop:.1f}% ({_fmt_usd(base_tvl)} → {_fmt_usd(cur_tvl)})")
+                if px_drop >= 45.0:
+                    reasons.append(f"📉 Price crashed -{px_drop:.1f}%")
+                if not reasons:
+                    continue
+
+                w_lang = resolve_lang(query_lang=str(w.get("lang") or "en"))
+                alert_text = (
+                    f"🚨 AlphaGate Rug / Dump Alert — ${sym}\n\n"
+                    + "\n".join(reasons)
+                    + f"\n\nCA: {mint}\n⚡ NFA / DYOR"
+                )
+                kb = {
+                    "inline_keyboard": [
+                        [{"text": f"🏃 Emergency Sell ${sym} → SOL", "url": f"{base}/{w_lang}?token={mint}&side=SELL"}],
+                        [
+                            {"text": f"⚡ GMGN ({sym})", "url": plinks["gmgn_web_url"]},
+                            {"text": "🐴 Trojan Bot", "url": plinks["trojan_tg_url"]},
+                        ],
+                        [{"text": f"🔕 Stop Watching ${sym}", "callback_data": f"unwatch:{mint}"}],
+                    ]
+                }
+                if self.send_message(w["chat_id"], alert_text, reply_markup=kb):
+                    self.store.update_watch_after_alert(w["chat_id"], mint, cur_tvl, cur_px, cur_guard)
+                    alerts_sent += 1
+
+        return {"mints_checked": len(mints), "alerts_sent": alerts_sent}
+
+
+def start_watchlist_monitor(bot: PublicTelegramCheckBot, interval_sec: int = 600) -> threading.Thread:
+    """Background daemon polling watched Solana tokens every 10 minutes for LP dumps or rug flips."""
+    sleep_sec = max(120, int(interval_sec or 600))
+
+    def _loop() -> None:
+        time.sleep(45.0)
+        while True:
+            try:
+                bot.run_watchlist_alert_sweep()
+            except Exception:
+                pass
+            time.sleep(sleep_sec)
+
+    t = threading.Thread(target=_loop, name="alphagate-tg-watchlist", daemon=True)
+    t.start()
+    return t
