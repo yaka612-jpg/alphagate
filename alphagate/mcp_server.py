@@ -336,7 +336,28 @@ def handle_mcp_jsonrpc(
                 )
                 if not ok:
                     if notifier:
-                        notifier.notify_checkout_intent(f"MCP:{name} ({tok})", settings.x402_price_dossier_usdc, lang, client_ip, user_agent)
+                        has_cred = bool(
+                            extract_api_key(req_headers, args)
+                            or extract_x402_facilitator_payload(req_headers) is not None
+                            or extract_payment_signature(req_headers, args)
+                        )
+                        if has_cred and hasattr(notifier, "notify_payment_failed"):
+                            notifier.notify_payment_failed(
+                                f"MCP:{name} ({tok})",
+                                settings.x402_price_dossier_usdc,
+                                str(info.get("error") or "Payment verification failed"),
+                                lang,
+                                client_ip,
+                                user_agent,
+                            )
+                        elif hasattr(notifier, "notify_x402_quote_probe"):
+                            notifier.notify_x402_quote_probe(
+                                f"MCP:{name} ({tok})",
+                                settings.x402_price_dossier_usdc,
+                                lang,
+                                client_ip,
+                                user_agent,
+                            )
                     return {"jsonrpc": "2.0", "id": req_id, "result": {"isError": True, "content": [{"type": "text", "text": json.dumps(info, indent=2, ensure_ascii=False)}]}}
                 res = engines.full_trap_dossier(
                     tok,
@@ -365,7 +386,7 @@ def handle_mcp_jsonrpc(
                     settings, store, rpc_client, req_headers, args,
                     price_usdc=settings.x402_price_alpha_usdc,
                     credit_cost=1,
-                    endpoint="/api/pro/rwa-arb",
+                    endpoint="/api/pro/clmm-range",
                     description="24/7 Solana RWA parity arbitrage + 7-width CLMM LP range optimizer",
                     lang=lang,
                     sol_price_usd=engines.get_sol_price_usd(),
@@ -373,7 +394,28 @@ def handle_mcp_jsonrpc(
                 )
                 if not ok:
                     if notifier:
-                        notifier.notify_checkout_intent(f"MCP:{name} ({tok})", settings.x402_price_alpha_usdc, lang, client_ip, user_agent)
+                        has_cred = bool(
+                            extract_api_key(req_headers, args)
+                            or extract_x402_facilitator_payload(req_headers) is not None
+                            or extract_payment_signature(req_headers, args)
+                        )
+                        if has_cred and hasattr(notifier, "notify_payment_failed"):
+                            notifier.notify_payment_failed(
+                                f"MCP:{name} ({tok})",
+                                settings.x402_price_alpha_usdc,
+                                str(info.get("error") or "Payment verification failed"),
+                                lang,
+                                client_ip,
+                                user_agent,
+                            )
+                        elif hasattr(notifier, "notify_x402_quote_probe"):
+                            notifier.notify_x402_quote_probe(
+                                f"MCP:{name} ({tok})",
+                                settings.x402_price_alpha_usdc,
+                                lang,
+                                client_ip,
+                                user_agent,
+                            )
                     return {"jsonrpc": "2.0", "id": req_id, "result": {"isError": True, "content": [{"type": "text", "text": json.dumps(info, indent=2, ensure_ascii=False)}]}}
                 rwa = engines.scan_rwa_arbitrage(lang=lang, paid=True)
                 clmm = engines.optimize_clmm_range(

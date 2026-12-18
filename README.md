@@ -14,17 +14,16 @@ Designed to run in `<70 MB RAM` alongside `poly-quant.service` on a US$5/mo Vult
 
 ## Revenue Architecture (Goal: $220/mo = Google AI Ultra + VPS)
 
-1. **`x402` (`HTTP 402 Payment Required`) Solana USDC Pay-per-Call**
-   - `GET /api/pro/dossier` (`0.02 USDC`) — Full Solana Token-2022 (`permanentDelegate`, `transferFeeConfig`, `nonTransferable`), Top-10 whale concentration, wash-volume anomaly & Kyle's Lambda exit audit.
-   - `GET /api/pro/rwa-arb` (`0.03 USDC`) — Live 9-asset Solana tokenized US stock parity arbitrage (`NVDAx`, `TSLAx`, `SPYx`, `AAPLx`, `QQQx`, `GOOGLx`, `AMZNx`, `GLDx`, `USDY`).
-   - `GET /api/pro/clmm-range` (`0.03 USDC`) — 7-width CLMM LP range frontier & Brownian 7-day survival probability.
-   - `GET /api/pro/polyquant-live` (`0.05 USDC`) — Real-time (>15s self-execution shielded) `PolyQuant` 29-whale consensus, 119-member METAR weather edge & NegRisk signals.
-2. **Prepaid Credits (`10 USDC = 800 Credits`) & Pro Monthly (`19 USDC = 5,000 Credits + 30d VIP`)**
-   - Verified directly on Solana JSON-RPC (`POST /api/keys/purchase`) with atomic SQLite `BEGIN IMMEDIATE` replay protection (`used_signatures`) and SHA-256 hashed API keys (`ag_live_...`).
-3. **Jupiter Referral Safe Swap & Localized Blinks (`50 bps` gross / `~40 bps` net)**
-   - Free lead-funnel tools (`quick-audit`, `build-safe-swap`, SSR SEO pages `/report/<lang>/<token>`) embed Jupiter `platformFeeBps` referral swaps when the token is not `BLOCK`ed.
-4. **8-Language Zero-AI-Quota Growth Engine**
-   - Supports `en`, `zh-TW`, `zh-CN`, `vi`, `ko`, `es`, `pt-BR`, `ru` across SSR SEO pages (`/report/<lang>/<token>` + `/sitemap.xml` with `hreflang`), Solana Actions Blinks, MCP tools, and Telegram Supergroup Topic broadcasts.
+1. **`x402` V2 (`HTTP 402 Payment Required` + PayAI Gasless Facilitator) Solana USDC/SOL Pay-per-Call**
+   - `GET /api/pro/dossier` (`0.02 USDC`) — Full Solana Token-2022 (`permanentDelegate`, `transferFeeConfig`, `nonTransferable`), LP-vs-EOA whale separation, Helius shared-funder bundle forensics, copycat/dead-pool detection & 4-tier Jupiter exit ladder.
+   - `GET /api/pro/clmm-range` (`0.01 USDC`) — 7-width CLMM LP range frontier & Brownian 7-day survival probability.
+   - `GET /api/free/quick-audit` & `GET /api/free/rwa-preview` (`FREE`) — Instant 6-point risk preview & 9-asset 24/7 Solana tokenized US stock parity scanner.
+2. **Prepaid Credits (`10 USDC = 800 Credits`), Pro Monthly (`19 USDC = 5,000 Credits`) & Self-Serve Safe Spotlight Boost (`5 USDC / 24h`)**
+   - Verified directly on Solana JSON-RPC (`POST /api/keys/purchase`, `POST /api/boost/purchase`) with atomic SQLite `BEGIN IMMEDIATE` replay protection (`used_signatures`) and SHA-256 hashed API keys (`ag_live_...`).
+3. **Multi-Wallet Jupiter Referral Safe Swap (`50 bps`) & Zero-Wallet-Connect Affiliate Terminals**
+   - Supports MetaMask Solana, Phantom, Solflare & Wallet Standard with native Jupiter `feeAccount` swaps (WSOL & USDC ATAs), plus GMGN/Trojan/BullX/Axiom affiliate links and 50/50 Telegram group admin `/setref` rev-share.
+4. **8-Language Zero-AI-Quota Growth Engine & Telegram Watchlist Bot**
+   - Supports `en`, `zh-TW`, `zh-CN`, `vi`, `ko`, `es`, `pt-BR`, `ru` across SSR SEO pages (`/report/<lang>/<token>` + `/sitemap.xml`), OpenAPI 3.1 (`/openapi.json`), Solana Actions Blinks, MCP tools, X (`@AlphaGateSol`) & Telegram (`@AlphaGateAlerts` / `@AlphaGateSol_bot`).
 
 ---
 

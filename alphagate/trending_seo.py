@@ -114,6 +114,11 @@ def harvest_trending_solana_tokens(
                 }
 
     upserted = store.upsert_discovered_tokens(list(discovered.values()))
+    if hasattr(store, "prune_expired"):
+        try:
+            store.prune_expired()
+        except Exception:
+            pass
     total_stored = len(store.list_discovered_tokens(limit=350))
     return {
         "harvested": upserted,

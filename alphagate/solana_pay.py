@@ -754,7 +754,11 @@ def build_x402_challenge(
             "lang": {"type": "string"},
         }
         req_keys = ["token"]
-        out_example: dict[str, Any] = {"symbol": "SOL", "optimal_range_pct": 12.0, "survival_prob_7d": 0.78}
+        out_example: dict[str, Any] = {
+            "symbol": "SOL",
+            "annualized_vol_pct": 91.7,
+            "optimal_range": {"range_label": "±15%", "range_pct": 15.0, "survival_7d_pct": 68.4},
+        }
     else:
         query_example = {"token": "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263", "lang": lang}
         query_props = {
@@ -856,6 +860,17 @@ def encode_x402_header_b64(payload: dict[str, Any]) -> str:
     """Encode an x402 V2 PAYMENT-REQUIRED or PAYMENT-RESPONSE JSON object as compact Base64."""
     raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     return base64.b64encode(raw).decode("ascii")
+
+
+def build_x402_v2_header_payload(challenge: dict[str, Any]) -> dict[str, Any]:
+    """Return a pure x402 V2 PAYMENT-REQUIRED header object without legacy V1 fields in accepts[]."""
+    v1_only = {"maxAmountRequired", "resource", "description", "mimeType"}
+    clean_accepts = [
+        {k: v for k, v in item.items() if k not in v1_only}
+        for item in (challenge.get("accepts") or [])
+        if isinstance(item, dict)
+    ]
+    return {**challenge, "accepts": clean_accepts}
 
 
 def extract_x402_facilitator_payload(headers: dict[str, str]) -> dict[str, Any] | None:
@@ -1004,7 +1019,8 @@ def extract_payment_signature(
     if x_pay:
         # Support either raw Base58 signature or base64-encoded x402 JSON payload
         try:
-            decoded = base64.b64decode(x_pay + "===").decode("utf-8")
+            padded = x_pay + "=" * ((4 - len(x_pay) % 4) % 4)
+            decoded = base64.b64decode(padded).decode("utf-8")
             parsed = json.loads(decoded)
             if isinstance(parsed, dict):
                 sig = (
@@ -1015,8 +1031,14 @@ def extract_payment_signature(
                 )
                 if sig:
                     return str(sig).strip()
+                return None
         except Exception:
-            return x_pay
+            if 64 <= len(x_pay) <= 96:
+                try:
+                    b58decode(x_pay)
+                    return x_pay
+                except ValueError:
+                    pass
 
     if isinstance(body_or_args, dict):
         for key in ("payment_signature", "tx_signature", "x_payment_signature"):

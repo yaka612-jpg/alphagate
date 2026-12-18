@@ -36,25 +36,10 @@ a:hover { text-decoration: underline; }
 .brand:hover { text-decoration: none; }
 .right-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 
-.mode-switch {
-  display: inline-flex; background: var(--card2); border: 1px solid var(--border);
-  border-radius: 999px; padding: 3px; gap: 3px;
-}
-.mode-btn {
-  border: none; background: transparent; color: var(--muted);
-  padding: 6px 13px; border-radius: 999px; font-weight: 700; font-size: 0.84rem; cursor: pointer;
-}
-.mode-btn.active { background: #1d4ed8; color: #fff; }
-
 .lang-select {
   background: var(--card); color: var(--text); border: 1px solid var(--border);
   border-radius: 10px; padding: 7px 10px; font-size: 0.84rem; font-weight: 600;
   flex: 0 0 auto; min-width: 112px; cursor: pointer;
-}
-
-.warn-banner {
-  background: #78350f66; border-bottom: 1px solid #f59e0b; color: #fde68a;
-  padding: 8px 20px; font-size: 0.82rem; text-align: center;
 }
 
 .container { max-width: 1080px; margin: 0 auto; padding: 28px 20px 64px; }
@@ -225,34 +210,6 @@ input, select {
 .chip.warn { color: var(--warn); border-color: rgba(245, 158, 11, 0.5); background: rgba(245, 158, 11, 0.1); }
 .chip.block { color: var(--danger); border-color: rgba(239, 68, 68, 0.5); background: rgba(239, 68, 68, 0.1); }
 
-.signal-row {
-  padding: 12px 14px; border-radius: 12px; background: var(--card2);
-  border: 1px solid var(--border); margin-bottom: 10px; font-size: 0.88rem;
-}
-.pq-card {
-  padding: 14px 16px; border-radius: 14px;
-  background: linear-gradient(145deg, rgba(15, 23, 42, 0.95), rgba(10, 16, 31, 0.98));
-  border: 1px solid #223454; margin-bottom: 12px;
-  transition: border-color 0.15s ease;
-}
-.pq-card:hover { border-color: rgba(56, 189, 248, 0.55); }
-.pq-top {
-  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;
-  margin-bottom: 8px;
-}
-.pq-roi-badge {
-  display: inline-block; padding: 3px 10px; border-radius: 999px; font-weight: 800; font-size: 0.82rem;
-  background: rgba(16, 185, 129, 0.16); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.45);
-}
-.pq-market { font-weight: 700; font-size: 0.96rem; color: #f8fafc; margin-bottom: 6px; }
-.pq-pick {
-  display: inline-block; padding: 2px 9px; border-radius: 7px; font-size: 0.8rem; font-weight: 700;
-  background: rgba(56, 189, 248, 0.14); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35);
-  margin-right: 8px;
-}
-.pq-meta {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 0.82rem; color: #cbd5e1;
-}
 .check-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin: 14px 0; }
 .check-item {
   background: var(--card2); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px;
@@ -264,25 +221,6 @@ input, select {
   background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.35);
   border-radius: 14px; padding: 16px; margin-top: 12px;
 }
-
-.pro-top-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
-.goal-pill {
-  background: var(--card2); border: 1px solid var(--border); border-radius: 999px;
-  padding: 7px 14px; font-size: 0.82rem; display: flex; align-items: center; gap: 8px;
-}
-
-.tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
-.tab {
-  background: var(--card); color: var(--muted); border: 1px solid var(--border);
-  padding: 10px 16px; border-radius: 11px; cursor: pointer; font-weight: 700;
-}
-.tab.active { background: #172554; color: #fff; border-color: var(--accent); }
-.panel { display: none; }
-.panel.active { display: block; }
-
-.pricing-card.featured { border-color: var(--primary); box-shadow: 0 0 0 1px #10b98144; }
-.price { font-size: 2rem; font-weight: 800; margin: 8px 0; }
-.price small { font-size: 0.9rem; color: var(--muted); font-weight: 400; }
 
 table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
 th, td { padding: 10px 8px; text-align: left; border-bottom: 1px solid var(--border); }

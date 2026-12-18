@@ -211,8 +211,6 @@ class PolyQuantBridge:
         norm_lang = resolve_lang(query_lang=lang)
         now = float(self._now())
         state = self._load_state()
-        protect_sec = int(self.settings.polyquant_protect_delay_sec)
-        free_delay = int(self.settings.polyquant_free_delay_sec)
 
         sells = state.get("sells") if isinstance(state.get("sells"), list) else []
         verified_wins: list[dict[str, Any]] = []
@@ -236,41 +234,4 @@ class PolyQuantBridge:
             "live_unlock_enabled": False,
             "verified_profit_locks": verified_wins,
             "delayed_signals": [],
-        }
-
-    def get_live_alpha_feed(self, lang: str = "en") -> dict[str, Any]:
-        norm_lang = resolve_lang(query_lang=lang)
-        now = float(self._now())
-        state = self._load_state()
-        protect_sec = int(self.settings.polyquant_protect_delay_sec)
-
-        trades = state.get("trades") if isinstance(state.get("trades"), list) else []
-        live_signals: list[dict[str, Any]] = []
-        shielded_count = 0
-
-        for t in reversed(trades[-30:]):
-            if not isinstance(t, dict):
-                continue
-            ts_val = _parse_ts(t.get("ts"))
-            age = now - ts_val if ts_val > 0 else protect_sec + 1
-            if age < protect_sec:
-                shielded_count += 1
-                continue
-            live_signals.append(self._sanitize_signal(t, age, norm_lang, is_sell=False))
-            if len(live_signals) >= 15:
-                break
-
-        hwm_raw = state.get("pos_hwm") if isinstance(state.get("pos_hwm"), dict) else {}
-        armed_hwm_count = sum(1 for v in hwm_raw.values() if isinstance(v, dict) and v.get("armed"))
-
-        return {
-            "feed": "PolyQuant Institutional Alpha v3",
-            "tier": "paid_live",
-            "lang": norm_lang,
-            "protect_delay_sec": protect_sec,
-            "shielded_executing_count": shielded_count,
-            "live_signals_count": len(live_signals),
-            "live_signals": live_signals,
-            "active_hwm_monitors": len(hwm_raw),
-            "armed_trailing_locks": armed_hwm_count,
         }

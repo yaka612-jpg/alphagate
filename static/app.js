@@ -1646,7 +1646,7 @@
             user_public_key: conn.pubkey,
             lang: currentLang,
           };
-          if (!isBuy && sellExactRawOverride) payload.input_amount_raw = Number(sellExactRawOverride);
+          if (!isBuy && sellExactRawOverride) payload.input_amount_raw = String(sellExactRawOverride);
 
           const sRes = await fetch("/api/swap/build", {
             method: "POST",

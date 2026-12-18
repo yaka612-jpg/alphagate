@@ -774,3 +774,21 @@ class AlphaGateStore:
                 )
             finally:
                 conn.close()
+
+    def prune_expired(self) -> dict[str, int]:
+        """Remove expired api_cache entries and old free_rate_limits days to keep SQLite compact."""
+        now = time.time()
+        today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        yest_utc = datetime.fromtimestamp(now - 86400.0, tz=timezone.utc).strftime("%Y-%m-%d")
+        with self._lock:
+            self._l1_cache = {k: v for k, v in self._l1_cache.items() if v[0] > now}
+            conn = self._connect()
+            try:
+                c1 = conn.execute("DELETE FROM api_cache WHERE expires_at < ?", (now,)).rowcount
+                c2 = conn.execute(
+                    "DELETE FROM free_rate_limits WHERE ip_day NOT LIKE ? AND ip_day NOT LIKE ?",
+                    (f"%:{today_utc}", f"%:{yest_utc}"),
+                ).rowcount
+                return {"pruned_cache": int(c1 or 0), "pruned_rate_limits": int(c2 or 0)}
+            finally:
+                conn.close()

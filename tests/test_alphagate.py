@@ -1734,6 +1734,69 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertIn("付款結算失敗", sent_msgs[-1])
         self.assertIn("insufficient_funds", sent_msgs[-1])
 
+    def test_34_legacy_cleanup_pure_v2_header_clmm_schema_bigint_swap_and_db_prune(self) -> None:
+        from alphagate.solana_pay import extract_payment_signature
+
+        # 1. PAYMENT-REQUIRED header uses pure x402 V2 accepts (no legacy V1 maxAmountRequired), body retains V1 field
+        st402, hdrs402, raw402 = self._req("/api/pro/clmm-range?token=SOL")
+        self.assertEqual(st402, 402)
+        hdr_obj = json.loads(base64.b64decode(hdrs402["payment-required"]).decode("utf-8"))
+        self.assertEqual(hdr_obj["accepts"][0]["amount"], "10000")
+        self.assertNotIn("maxAmountRequired", hdr_obj["accepts"][0])
+        body_obj = json.loads(raw402)
+        self.assertEqual(body_obj["accepts"][0]["maxAmountRequired"], "10000")
+
+        # 2. extract_payment_signature never leaks raw base64 JSON blobs to Solana RPC
+        b64_blob = base64.b64encode(b'{"x402Version":2,"payload":{"transaction":"AAAA"}}').decode("ascii")
+        self.assertIsNone(extract_payment_signature({"X-PAYMENT": b64_blob}))
+
+        # 3. OpenAPI /api/pro/clmm-range schema & /.well-known/mcp.json CAIP-2 network match real implementation
+        st_oa, _, raw_oa = self._req("/openapi.json")
+        self.assertEqual(st_oa, 200)
+        clmm_props = json.loads(raw_oa)["paths"]["/api/pro/clmm-range"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["properties"]
+        self.assertIn("optimal_range", clmm_props)
+        self.assertIn("frontier", clmm_props)
+        self.assertNotIn("ranges", clmm_props)
+
+        st_mcp, _, raw_mcp = self._req("/.well-known/mcp.json")
+        self.assertEqual(st_mcp, 200)
+        self.assertEqual(json.loads(raw_mcp)["payment"]["network"], "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp")
+
+        # 4. POST /api/actions/subscribe returns valid signable Blink transaction + Action headers
+        st_sub, hdrs_sub, raw_sub = self._req(
+            "/api/actions/subscribe?plan=credit_pack",
+            method="POST",
+            body={"account": TEST_PAYER},
+        )
+        self.assertEqual(st_sub, 200)
+        self.assertEqual(hdrs_sub.get("x-action-version"), "2.1.3")
+        self.assertTrue(bool(json.loads(raw_sub).get("transaction")))
+
+        # 5. POST /api/swap/build accepts BigInt-scale string input_amount_raw without JS Number overflow
+        st_sw, _, _ = self._req(
+            "/api/swap/build",
+            method="POST",
+            body={
+                "input_token": KNOWN_TOKENS["BONK"]["mint"],
+                "output_token": "SOL",
+                "input_amount_raw": "99999999999999999",
+                "user_public_key": TEST_PAYER,
+            },
+        )
+        self.assertEqual(st_sw, 200)
+
+        # 6. store.prune_expired deletes expired cache & old rate-limit days while preserving today
+        self.store.cache_set("temp_expired_key", {"x": 1}, ttl_sec=5.0)
+        conn = self.store._connect()
+        try:
+            conn.execute("UPDATE api_cache SET expires_at = ? WHERE cache_key = ?", (time.time() - 10.0, "temp_expired_key"))
+            conn.execute("INSERT OR REPLACE INTO free_rate_limits (ip_day, count) VALUES ('1.2.3.4:2020-01-01', 3)")
+        finally:
+            conn.close()
+        pruned = self.store.prune_expired()
+        self.assertGreaterEqual(pruned["pruned_cache"], 1)
+        self.assertGreaterEqual(pruned["pruned_rate_limits"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

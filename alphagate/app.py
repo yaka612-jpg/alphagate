@@ -30,6 +30,7 @@ from .solana_pay import (
     build_unsigned_sol_checkout_tx,
     build_unsigned_usdc_checkout_tx,
     build_x402_challenge,
+    build_x402_v2_header_payload,
     derive_associated_token_address,
     encode_x402_header_b64,
     extract_api_key,
@@ -430,9 +431,10 @@ def make_handler(app: AlphaGateApp):
                                                         "properties": {
                                                             "mint": {"type": "string"},
                                                             "symbol": {"type": "string"},
-                                                            "spot_price_usd": {"type": "number"},
-                                                            "recommended_tier": {"type": "object"},
-                                                            "ranges": {"type": "array", "items": {"type": "object"}},
+                                                            "capital_usd": {"type": "number"},
+                                                            "annualized_vol_pct": {"type": "number"},
+                                                            "optimal_range": {"type": "object"},
+                                                            "frontier": {"type": "array", "items": {"type": "object"}},
                                                         },
                                                     }
                                                 }
@@ -492,7 +494,13 @@ def make_handler(app: AlphaGateApp):
                         "version": "1.0.0",
                         "transport": "http-jsonrpc",
                         "endpoint": f"{app.settings.public_base_url}/mcp",
-                        "payment": {"protocol": "x402", "network": app.settings.x402_network, "asset": app.settings.usdc_mint},
+                        "payment": {
+                            "protocol": "x402",
+                            "network": app.settings.x402_caip2_network,
+                            "legacyNetwork": app.settings.x402_network,
+                            "facilitatorUrl": app.settings.x402_facilitator_url,
+                            "asset": app.settings.usdc_mint,
+                        },
                         "languages": list(SUPPORTED_LANGS),
                         "tools": MCP_TOOLS,
                     },
@@ -523,7 +531,7 @@ def make_handler(app: AlphaGateApp):
                         200,
                         {
                             "type": "action",
-                            "icon": "https://jup.ag/favicon.ico",
+                            "icon": f"{app.settings.public_base_url}/favicon.ico",
                             "title": f"AlphaGate {ui['cta_swap_safe']}: {preview['symbol']} ({preview['safety_score']}/100)",
                             "description": preview["localized_summary"],
                             "label": f"{ui['cta_swap_safe']} (${amount_usd:.0f} USDC)",
@@ -546,7 +554,7 @@ def make_handler(app: AlphaGateApp):
                     200,
                     {
                         "type": "action",
-                        "icon": "https://www.coingecko.com/favicon.ico",
+                        "icon": f"{app.settings.public_base_url}/favicon.ico",
                         "title": f"AlphaGate — {label}",
                         "description": f"Instant Solana USDC checkout ({usdc:.2f} USDC) for AlphaGate API Key & VIP signals.",
                         "label": label,
@@ -831,7 +839,7 @@ def make_handler(app: AlphaGateApp):
                         info,
                         extra_headers={
                             "X-Payment-Required": "x402",
-                            "PAYMENT-REQUIRED": encode_x402_header_b64(info),
+                            "PAYMENT-REQUIRED": encode_x402_header_b64(build_x402_v2_header_payload(info)),
                         },
                     )
                     return
@@ -902,7 +910,7 @@ def make_handler(app: AlphaGateApp):
                         info,
                         extra_headers={
                             "X-Payment-Required": "x402",
-                            "PAYMENT-REQUIRED": encode_x402_header_b64(info),
+                            "PAYMENT-REQUIRED": encode_x402_header_b64(build_x402_v2_header_payload(info)),
                         },
                     )
                     return
@@ -1236,7 +1244,8 @@ def make_handler(app: AlphaGateApp):
             if path in ("/api/pay/build-tx", "/api/actions/subscribe"):
                 plan = str(body.get("plan") or (qs.get("plan") or ["pro_monthly"])[0]).strip()
                 payer = str(body.get("payer") or body.get("account") or "").strip()
-                currency = str(body.get("currency") or (qs.get("currency") or ["USDC"])[0]).strip().upper()
+                explicit_cur = str(body.get("currency") or (qs.get("currency") or [""])[0]).strip().upper()
+                currency = explicit_cur or ("SOL" if path == "/api/actions/subscribe" else "USDC")
                 plan_prices = {
                     "x402_dossier": app.settings.x402_price_dossier_usdc,
                     "x402_alpha": app.settings.x402_price_alpha_usdc,
@@ -1269,10 +1278,21 @@ def make_handler(app: AlphaGateApp):
                         amount_usdc=amount_usdc,
                         memo=memo,
                     )
-                    tx_pack["currency"] = "USDC"
-                    tx_pack["amount_sol"] = round(amount_usdc / sol_price_usd, 6)
-                    tx_pack["sol_price_usd"] = sol_price_usd
-                    msg_text = f"Pay {amount_usdc:.2f} USDC for AlphaGate {plan}"
+                    if path == "/api/actions/subscribe" and not tx_pack.get("transaction"):
+                        tx_pack = build_unsigned_sol_checkout_tx(
+                            rpc_client=app.rpc,
+                            payer_pubkey=payer,
+                            recipient_pubkey=app.settings.effective_merchant_wallet,
+                            amount_usdc=amount_usdc,
+                            sol_price_usd=sol_price_usd,
+                            memo=memo,
+                        )
+                        msg_text = f"Pay {tx_pack['amount_sol']:.4f} SOL (~{amount_usdc:.2f} USDC) for AlphaGate {plan}"
+                    else:
+                        tx_pack["currency"] = "USDC"
+                        tx_pack["amount_sol"] = round(amount_usdc / sol_price_usd, 6)
+                        tx_pack["sol_price_usd"] = sol_price_usd
+                        msg_text = f"Pay {amount_usdc:.2f} USDC for AlphaGate {plan}"
                 tx_pack.update(
                     {
                         "plan": plan,
@@ -1305,7 +1325,12 @@ def make_handler(app: AlphaGateApp):
                     self._client_ip(),
                     self.headers.get("User-Agent", ""),
                 )
-                self._send_json(200, tx_pack)
+                blink_hdrs = (
+                    {"X-Action-Version": "2.1.3", "X-Blockchain-Ids": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"}
+                    if path == "/api/actions/subscribe"
+                    else None
+                )
+                self._send_json(200, tx_pack, extra_headers=blink_hdrs)
                 return
 
             if path == "/api/keys/purchase":

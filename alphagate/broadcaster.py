@@ -28,7 +28,7 @@ def render_multilang_alert_pack(
         summary = localize_audit_summary(report, lang)
         seo_url = f"{base_url.rstrip('/')}/report/{lang}/{symbol}"
         blink_url = f"{base_url.rstrip('/')}/api/actions/swap?mint={mint}&amount_usd=100&lang={lang}"
-        pro_url = f"{base_url.rstrip('/')}/{lang}#keys"
+        pro_url = f"{base_url.rstrip('/')}/{lang}?api=1"
 
         lines = [
             f"{meta['flag']} {badge} AlphaGate Alert — {symbol} ({score}/100 | {ui['verdict'].get(guard, guard)})",

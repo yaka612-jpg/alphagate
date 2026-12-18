@@ -94,7 +94,7 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
         "tab_growth": "4. 8-Lang SEO & MCP Hub",
         "cta_scan": "Run Free Risk Preview",
         "cta_swap_safe": "Safe Swap via Jupiter",
-        "cta_unlock_x402": "Unlock Full Dossier (1 USDC / SOL)",
+        "cta_unlock_x402": "Unlock Full Dossier (0.02 USDC / SOL)",
         "cta_buy_credits": "Buy 800 Credits (10 USDC)",
         "cta_buy_pro": "Buy Pro Monthly (19 USDC)",
         "goal_label": "Monthly Revenue Goal (Ultra + VPS)",
@@ -128,7 +128,7 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
             "ENDGAME_BOND": "Endgame High-Yield Bond",
             "PROFIT_LOCK": "Verified HWM Profit-Lock Win",
         },
-        "preview_hidden_tpl": "{count} deep on-chain risk metrics redacted in free preview. Unlock full Token-2022, whale & Kyle's Lambda dossier via 1 USDC or native SOL (x402), or Pro API Key.",
+        "preview_hidden_tpl": "{count} deep on-chain risk metrics redacted in free preview. Unlock full Token-2022, whale & Kyle's Lambda dossier via 0.02 USDC or native SOL (x402), or Pro API Key.",
         "summary_tpl": "{symbol} scored {score}/100 ({verdict}) with ${tvl:,.0f} pool TVL. {extra}",
         "block_no_swap": "Swap CTA disabled by AlphaGate Guard because critical on-chain trap flags were detected.",
         "tg_cta_swap": "Safe Swap (Jupiter Protected)",
@@ -146,7 +146,7 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
         "tab_growth": "4. 8 語 SEO & MCP 中心",
         "cta_scan": "免費快速掃描風險",
         "cta_swap_safe": "Jupiter 安全一鍵兌換",
-        "cta_unlock_x402": "解鎖完整風控報告 (1 USDC / SOL)",
+        "cta_unlock_x402": "解鎖完整風控報告 (0.02 USDC / SOL)",
         "cta_buy_credits": "購買 800 次額度包 (10 USDC)",
         "cta_buy_pro": "開通 Pro 月費 + VIP (19 USDC)",
         "goal_label": "每月收入目標 (Google AI Ultra + VPS)",
@@ -180,7 +180,7 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
             "ENDGAME_BOND": "尾盤高息債券機會",
             "PROFIT_LOCK": "鏈上已驗證移動鎖利止盈",
         },
-        "preview_hidden_tpl": "免費預覽已隱藏 {count} 項深度鏈上風險證據。透過 1 USDC 或直接轉等值 SOL（或用 Pro API Key）即時解鎖 Token-2022、巨鯨與 Kyle's Lambda 報告。",
+        "preview_hidden_tpl": "免費預覽已隱藏 {count} 項深度鏈上風險證據。透過 0.02 USDC 或直接轉等值 SOL（或用 Pro API Key）即時解鎖 Token-2022、巨鯨與 Kyle's Lambda 報告。",
         "summary_tpl": "{symbol} 安全評分 {score}/100（{verdict}），主池 TVL 約 ${tvl:,.0f}。{extra}",
         "block_no_swap": "AlphaGate 防護已停用兌換按鈕：偵測到致命鏈上陷阱權限。",
         "tg_cta_swap": "Jupiter 安全兌換通道",
@@ -198,7 +198,7 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
         "tab_growth": "4. 8 语 SEO & MCP 中心",
         "cta_scan": "免费快速扫描风险",
         "cta_swap_safe": "Jupiter 安全一键兑换",
-        "cta_unlock_x402": "解锁完整风控报告 (1 USDC / SOL)",
+        "cta_unlock_x402": "解锁完整风控报告 (0.02 USDC / SOL)",
         "cta_buy_credits": "购买 800 次额度包 (10 USDC)",
         "cta_buy_pro": "开通 Pro 月费 + VIP (19 USDC)",
         "goal_label": "每月营收目标 (Google AI Ultra + VPS)",
@@ -232,7 +232,7 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
             "ENDGAME_BOND": "尾盘高息机会",
             "PROFIT_LOCK": "链上已验证移动锁利止盈",
         },
-        "preview_hidden_tpl": "免费预览已隐藏 {count} 项深度风险指标。通过 1 USDC 或直接转等值 SOL（或 Pro Key）解锁完整报告。",
+        "preview_hidden_tpl": "免费预览已隐藏 {count} 项深度风险指标。通过 0.02 USDC 或直接转等值 SOL（或 Pro Key）解锁完整报告。",
         "summary_tpl": "{symbol} 安全评分 {score}/100（{verdict}），主池 TVL 约 ${tvl:,.0f}。{extra}",
         "block_no_swap": "AlphaGate 已拦截兑换按钮：检测到致命链上陷阱。",
         "tg_cta_swap": "Jupiter 安全兑换通道",
@@ -250,7 +250,7 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
         "tab_growth": "4. SEO 8 Ngôn Ngữ & MCP",
         "cta_scan": "Quét Rủi Ro Miễn Phí",
         "cta_swap_safe": "Swap An Toàn Qua Jupiter",
-        "cta_unlock_x402": "Mở Hồ Sơ Đầy Đủ (1 USDC / SOL)",
+        "cta_unlock_x402": "Mở Hồ Sơ Đầy Đủ (0.02 USDC / SOL)",
         "cta_buy_credits": "Mua Gói 800 Lượt (10 USDC)",
         "cta_buy_pro": "Gói Pro Hàng Tháng (19 USDC)",
         "goal_label": "Mục Tiêu Doanh Thu Tháng (Ultra + VPS)",
@@ -284,7 +284,7 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
             "ENDGAME_BOND": "Cơ Hội Trái Phiếu Cuối Trận",
             "PROFIT_LOCK": "Chốt Lời HWM Đã Xác Thực",
         },
-        "preview_hidden_tpl": "Đã ẩn {count} chỉ số rủi ro chuyên sâu ở bản miễn phí. Mở khóa đầy đủ bằng 1 USDC hoặc SOL trực tiếp (x402) hay Pro Key.",
+        "preview_hidden_tpl": "Đã ẩn {count} chỉ số rủi ro chuyên sâu ở bản miễn phí. Mở khóa đầy đủ bằng 0.02 USDC hoặc SOL trực tiếp (x402) hay Pro Key.",
         "summary_tpl": "{symbol} đạt {score}/100 ({verdict}) với thanh khoản pool ${tvl:,.0f}. {extra}",
         "block_no_swap": "Nút Swap đã bị khóa vì phát hiện bẫy on-chain nghiêm trọng.",
         "tg_cta_swap": "Swap An Toàn (Jupiter)",
@@ -302,7 +302,7 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
         "tab_growth": "4. 8개국 SEO & MCP 허브",
         "cta_scan": "무료 위험 미리보기",
         "cta_swap_safe": "Jupiter 안전 스왑",
-        "cta_unlock_x402": "전체 리포트 잠금 해제 (1 USDC / SOL)",
+        "cta_unlock_x402": "전체 리포트 잠금 해제 (0.02 USDC / SOL)",
         "cta_buy_credits": "800 크레딧 팩 구매 (10 USDC)",
         "cta_buy_pro": "Pro 월간 구독 (19 USDC)",
         "goal_label": "월간 수익 목표 (Ultra + VPS)",
@@ -336,7 +336,7 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
             "ENDGAME_BOND": "종료 임박 고수익 본드",
             "PROFIT_LOCK": "검증된 HWM 트레일링 익절",
         },
-        "preview_hidden_tpl": "무료 미리보기에서 {count}개의 심층 리스크 지표가 가려졌습니다. 1 USDC 또는 네이티브 SOL 결제(x402)나 Pro 키로 전체 보고서를 해제하세요.",
+        "preview_hidden_tpl": "무료 미리보기에서 {count}개의 심층 리스크 지표가 가려졌습니다. 0.02 USDC 또는 네이티브 SOL 결제(x402)나 Pro 키로 전체 보고서를 해제하세요.",
         "summary_tpl": "{symbol} 안전 점수 {score}/100 ({verdict}), 풀 TVL ${tvl:,.0f}. {extra}",
         "block_no_swap": "치명적인 온체인 함정이 감지되어 안전 스왑 버튼이 차단되었습니다.",
         "tg_cta_swap": "Jupiter 안전 스왑 바로가기",
@@ -354,7 +354,7 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
         "tab_growth": "4. SEO 8 Idiomas & MCP",
         "cta_scan": "Escaneo Rápido Gratis",
         "cta_swap_safe": "Swap Seguro vía Jupiter",
-        "cta_unlock_x402": "Desbloquear Informe (1 USDC / SOL)",
+        "cta_unlock_x402": "Desbloquear Informe (0.02 USDC / SOL)",
         "cta_buy_credits": "Comprar 800 Créditos (10 USDC)",
         "cta_buy_pro": "Plan Pro Mensual (19 USDC)",
         "goal_label": "Meta Mensual (Ultra + VPS)",
@@ -388,7 +388,7 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
             "ENDGAME_BOND": "Bono de Cierre Alto Rendimiento",
             "PROFIT_LOCK": "Ganancia Verificada Profit-Lock",
         },
-        "preview_hidden_tpl": "{count} alertas avanzadas ocultas en vista gratuita. Desbloquea con 1 USDC o SOL directo (x402) o API Key Pro.",
+        "preview_hidden_tpl": "{count} alertas avanzadas ocultas en vista gratuita. Desbloquea con 0.02 USDC o SOL directo (x402) o API Key Pro.",
         "summary_tpl": "{symbol} obtuvo {score}/100 ({verdict}) con ${tvl:,.0f} de TVL. {extra}",
         "block_no_swap": "Botón de Swap deshabilitado por detección de trampa crítica on-chain.",
         "tg_cta_swap": "Swap Seguro (Jupiter)",
@@ -406,7 +406,7 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
         "tab_growth": "4. SEO 8 Idiomas & MCP",
         "cta_scan": "Análise Rápida Grátis",
         "cta_swap_safe": "Swap Seguro via Jupiter",
-        "cta_unlock_x402": "Desbloquear Dossiê (1 USDC / SOL)",
+        "cta_unlock_x402": "Desbloquear Dossiê (0.02 USDC / SOL)",
         "cta_buy_credits": "Comprar 800 Créditos (10 USDC)",
         "cta_buy_pro": "Plano Pro Mensal (19 USDC)",
         "goal_label": "Meta Mensal (Ultra + VPS)",
@@ -440,7 +440,7 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
             "ENDGAME_BOND": "Título de Fechamento",
             "PROFIT_LOCK": "Lucro Verificado Profit-Lock",
         },
-        "preview_hidden_tpl": "{count} métricas avançadas ocultas no modo grátis. Desbloqueie com 1 USDC ou SOL direto (x402) ou Pro Key.",
+        "preview_hidden_tpl": "{count} métricas avançadas ocultas no modo grátis. Desbloqueie com 0.02 USDC ou SOL direto (x402) ou Pro Key.",
         "summary_tpl": "{symbol} marcou {score}/100 ({verdict}) com TVL de ${tvl:,.0f}. {extra}",
         "block_no_swap": "Botão de Swap desativado por detecção de armadilha crítica.",
         "tg_cta_swap": "Swap Seguro (Jupiter)",
@@ -458,7 +458,7 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
         "tab_growth": "4. 8-Яз. SEO & MCP Хаб",
         "cta_scan": "Бесплатная Проверка",
         "cta_swap_safe": "Безопасный Swap в Jupiter",
-        "cta_unlock_x402": "Открыть Полный Отчет (1 USDC / SOL)",
+        "cta_unlock_x402": "Открыть Полный Отчет (0.02 USDC / SOL)",
         "cta_buy_credits": "Купить 800 Кредитов (10 USDC)",
         "cta_buy_pro": "Pro Подписка / Мес (19 USDC)",
         "goal_label": "Месячная Цель (Ultra + VPS)",
@@ -492,7 +492,7 @@ UI_STRINGS: dict[str, dict[str, Any]] = {
             "ENDGAME_BOND": "Финальный Бонд",
             "PROFIT_LOCK": "Подтвержденный Профит-Лок HWM",
         },
-        "preview_hidden_tpl": "В бесплатном превью скрыто {count} глубоких рисков. Откройте за 1 USDC или SOL напрямую (x402) или через Pro Key.",
+        "preview_hidden_tpl": "В бесплатном превью скрыто {count} глубоких рисков. Откройте за 0.02 USDC или SOL напрямую (x402) или через Pro Key.",
         "summary_tpl": "{symbol}: оценка {score}/100 ({verdict}), TVL пула ${tvl:,.0f}. {extra}",
         "block_no_swap": "Кнопка обмена отключена защитой AlphaGate из-за критической ловушки.",
         "tg_cta_swap": "Безопасный Swap (Jupiter)",
@@ -514,7 +514,7 @@ SIMPLE_UI_EXTRAS: dict[str, dict[str, Any]] = {
         "lbl_liquidity": "Pool Liquidity",
         "lbl_verdict": "Safety Verdict",
         "lbl_swap_amount": "Swap Amount (USDC)",
-        "deep_box_title": "🔍 Deep Honeypot & Whale Check (1 USDC / SOL)",
+        "deep_box_title": "🔍 Deep Honeypot & Whale Check (0.02 USDC / SOL)",
         "deep_box_bullets": [
             "Checks Token-2022 permanent seizure & hidden tax extensions",
             "Verifies Mint / Freeze authority revocation on Solana RPC",
@@ -563,7 +563,7 @@ SIMPLE_UI_EXTRAS: dict[str, dict[str, Any]] = {
         "lbl_liquidity": "資金池深度",
         "lbl_verdict": "安全建議",
         "lbl_swap_amount": "兌換金額 (USDC)",
-        "deep_box_title": "🔍 深度莊家與黑權限體檢 (1 USDC / 直接收 SOL)",
+        "deep_box_title": "🔍 深度莊家與黑權限體檢 (0.02 USDC / 直接收 SOL)",
         "deep_box_bullets": [
             "排查 Token-2022「隨時沒收代幣」同隱藏買賣抽稅",
             "即時驗證增發 (Mint) 及凍結銀包 (Freeze) 權限",
@@ -612,7 +612,7 @@ SIMPLE_UI_EXTRAS: dict[str, dict[str, Any]] = {
         "lbl_liquidity": "资金池深度",
         "lbl_verdict": "安全建议",
         "lbl_swap_amount": "兑换金额 (USDC)",
-        "deep_box_title": "🔍 深度庄家与黑权限体检 (1 USDC / 直接收 SOL)",
+        "deep_box_title": "🔍 深度庄家与黑权限体检 (0.02 USDC / 直接收 SOL)",
         "deep_box_bullets": [
             "排查 Token-2022 永久没收与隐藏转账税扩展",
             "实时验证增发 (Mint) 及冻结钱包 (Freeze) 权限",
@@ -661,7 +661,7 @@ SIMPLE_UI_EXTRAS: dict[str, dict[str, Any]] = {
         "lbl_liquidity": "Thanh khoản Pool",
         "lbl_verdict": "Khuyến nghị",
         "lbl_swap_amount": "Số tiền Swap (USDC)",
-        "deep_box_title": "🔍 Kiểm Tra Honeypot & Cá Voi (1 USDC / SOL)",
+        "deep_box_title": "🔍 Kiểm Tra Honeypot & Cá Voi (0.02 USDC / SOL)",
         "deep_box_bullets": [
             "Phát hiện quyền thu hồi token & thuế ẩn Token-2022",
             "Kiểm tra quyền Mint / Freeze trực tiếp trên Solana RPC",
@@ -710,7 +710,7 @@ SIMPLE_UI_EXTRAS: dict[str, dict[str, Any]] = {
         "lbl_liquidity": "풀 유동성(TVL)",
         "lbl_verdict": "안전 판정",
         "lbl_swap_amount": "스왑 금액 (USDC)",
-        "deep_box_title": "🔍 심층 허니팟 & 고래 정밀 검사 (1 USDC / SOL)",
+        "deep_box_title": "🔍 심층 허니팟 & 고래 정밀 검사 (0.02 USDC / SOL)",
         "deep_box_bullets": [
             "Token-2022 토큰 회수 권한 및 숨겨진 수수료 탐지",
             "Solana RPC 민트(Mint) / 동결(Freeze) 권한 확인",
@@ -759,7 +759,7 @@ SIMPLE_UI_EXTRAS: dict[str, dict[str, Any]] = {
         "lbl_liquidity": "Liquidez del Pool",
         "lbl_verdict": "Recomendación",
         "lbl_swap_amount": "Monto Swap (USDC)",
-        "deep_box_title": "🔍 Auditoría Profunda y Ballenas (1 USDC / SOL)",
+        "deep_box_title": "🔍 Auditoría Profunda y Ballenas (0.02 USDC / SOL)",
         "deep_box_bullets": [
             "Detecta trampas Token-2022 y comisiones ocultas",
             "Verifica permisos de Mint y Freeze en Solana RPC",
@@ -808,7 +808,7 @@ SIMPLE_UI_EXTRAS: dict[str, dict[str, Any]] = {
         "lbl_liquidity": "Liquidez (TVL)",
         "lbl_verdict": "Recomendação",
         "lbl_swap_amount": "Valor Swap (USDC)",
-        "deep_box_title": "🔍 Auditoria Completa & Baleias (1 USDC / SOL)",
+        "deep_box_title": "🔍 Auditoria Completa & Baleias (0.02 USDC / SOL)",
         "deep_box_bullets": [
             "Detecta armadilhas Token-2022 e taxas ocultas",
             "Verifica autoridade de Mint e Freeze na Solana RPC",
@@ -857,7 +857,7 @@ SIMPLE_UI_EXTRAS: dict[str, dict[str, Any]] = {
         "lbl_liquidity": "Ликвидность пула",
         "lbl_verdict": "Вердикт",
         "lbl_swap_amount": "Сумма обмена (USDC)",
-        "deep_box_title": "🔍 Глубокий Аудит и Киты (1 USDC / SOL)",
+        "deep_box_title": "🔍 Глубокий Аудит и Киты (0.02 USDC / SOL)",
         "deep_box_bullets": [
             "Проверка скрытых налогов и конфискации Token-2022",
             "Проверка прав Mint и Freeze напрямую в Solana RPC",
@@ -928,17 +928,3 @@ def localize_audit_summary(report: dict[str, Any], lang: str) -> str:
         flags = localize_risk_flags(list(report.get("risk_flag_keys") or []), norm)
         extra = " | ".join(flags[:3]) if flags else verdict_text
     return ui["summary_tpl"].format(symbol=symbol, score=score, verdict=verdict_text, tvl=tvl, extra=extra)
-
-
-def localize_polyquant_signal(item: dict[str, Any], lang: str) -> dict[str, Any]:
-    norm = resolve_lang(query_lang=lang)
-    ui = UI_STRINGS.get(norm, UI_STRINGS["en"])
-    strat = str(item.get("strategy") or "SMART_WALLET")
-    strat_label = ui["strategies"].get(strat, strat)
-    label = str(item.get("label") or "Polymarket Signal")
-    avg_p = item.get("avg_price")
-    price_str = f"@ ${float(avg_p):.3f}" if isinstance(avg_p, (int, float)) else ""
-    out = dict(item)
-    out["strategy_label"] = strat_label
-    out["localized_headline"] = f"[{strat_label}] {label} {price_str}".strip()
-    return out
