@@ -150,7 +150,7 @@ def format_x_spotlight_post(rep: dict[str, Any], base_url: str) -> str:
             f"{sep}"
             f"CA: {mint}"
             f"{sep}"
-            f"More detail in WebSite/Telegram Channel · NFA/DYOR"
+            f"TG Bot: AlphaGateSol_bot · Link in Bio · NFA/DYOR"
         )
 
     text = _render(sym, spaced=True)
@@ -545,9 +545,18 @@ class SocialAutoPoster:
             return {"posted": False, "reason": "disabled"}
 
         candidates = self.engines.pick_spotlight_tokens(limit=12)
-        chosen: dict[str, Any] | None = None
-        rep: dict[str, Any] | None = None
+        verified_pool: list[tuple[tuple[int, float], dict[str, Any], dict[str, Any]]] = []
         audited = 0
+        juicy_flags = {
+            "copycat_impersonator",
+            "shared_funder_cluster",
+            "burner_cluster_suspected",
+            "permanent_delegate",
+            "transfer_fee",
+            "whale_concentration_high",
+            "mint_authority_active",
+            "freeze_authority_active",
+        }
         for item in candidates:
             mint = str(item.get("mint") or "").strip()
             if not mint:
@@ -564,12 +573,18 @@ class SocialAutoPoster:
             # Never publish a coin whose on-chain / holder / market data could not be verified
             if not (cand_rep.get("data_quality") or {}).get("fully_verified"):
                 continue
-            chosen = item
-            rep = cand_rep
-            break
+            vol = float(cand_rep.get("volume_24h_usd") or 0.0)
+            flags = set(cand_rep.get("risk_flag_keys") or [])
+            has_juicy = bool(flags & juicy_flags)
+            rank_score = vol * (2.5 if (has_juicy and vol >= 10_000.0) else 1.0) + (25_000.0 if has_juicy else 0.0)
+            is_fresh = 1 if (item.get("is_new_pool") or item.get("is_boosted")) else 0
+            verified_pool.append(((is_fresh, rank_score), item, cand_rep))
 
-        if not chosen or rep is None:
+        if not verified_pool:
             return {"posted": False, "reason": "no_fully_verified_candidate"}
+
+        verified_pool.sort(key=lambda entry: entry[0], reverse=True)
+        _, chosen, rep = verified_pool[0]
 
         mint = str(chosen["mint"])
         self.store.cache_set(f"autoposted:{mint}", True, ttl_sec=86400.0)

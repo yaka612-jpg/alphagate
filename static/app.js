@@ -283,6 +283,25 @@
 
         throw new Error(`${wName} does not support Solana transaction signing.`);
       },
+      async signOnlyBase64(txB64) {
+        if (!connectedAccount) {
+          await this.connect();
+        }
+        const chain =
+          (connectedAccount.chains || w.chains || []).find(
+            (c) => c === "solana:mainnet" || String(c).startsWith("solana:")
+          ) || "solana:mainnet";
+        const signOnlyFeat = w.features?.["solana:signTransaction"];
+        if (!signOnlyFeat) {
+          throw new Error(`${wName} does not support partial signTransaction for gasless x402.`);
+        }
+        const rawBytes = base64ToBytes(txB64);
+        const outs = await signOnlyFeat.signTransaction({ account: connectedAccount, transaction: rawBytes, chain });
+        const first = Array.isArray(outs) ? outs[0] : outs;
+        const signedTx = first?.signedTransaction;
+        if (!(signedTx instanceof Uint8Array)) throw new Error(`${wName} did not return signed transaction bytes.`);
+        return bytesToBase64(signedTx);
+      },
       async disconnect() {
         try {
           await w.features?.["standard:disconnect"]?.disconnect();
@@ -317,6 +336,19 @@
           return await broadcastSignedBytes(signedObj.serialize());
         }
         throw new Error(`${name} does not support transaction signing.`);
+      },
+      async signOnlyBase64(txB64) {
+        if (typeof provider.signTransaction !== "function") {
+          throw new Error(`${name} does not support signTransaction for gasless x402.`);
+        }
+        const txObj = await deserializeAnySolanaTx(txB64);
+        const signedObj = await provider.signTransaction(txObj);
+        const ser =
+          typeof signedObj?.serialize === "function"
+            ? signedObj.serialize({ requireAllSignatures: false, verifySignatures: false })
+            : null;
+        if (!ser) throw new Error(`${name} did not return signed transaction bytes.`);
+        return bytesToBase64(new Uint8Array(ser));
       },
       async disconnect() {
         try {
@@ -373,6 +405,9 @@
           }));
         },
         async signAndSendBase64() {
+          throw new Error("MetaMask Solana is not connected yet.");
+        },
+        async signOnlyBase64() {
           throw new Error("MetaMask Solana is not connected yet.");
         },
         async disconnect() {},
@@ -940,6 +975,10 @@
 
     const unlockUsdc = Number(data.unlock_x402_price_usdc || 0.02).toFixed(2);
     const unlockSol = Number(data.unlock_x402_price_sol || 0.0004).toFixed(4);
+    const top10Num = data.top10_whales_pct != null ? Number(data.top10_whales_pct) : null;
+    const lpLockNum = Number(data.lp_locked_pct || 0);
+    const riskCnt = Array.isArray(data.risk_flag_keys) ? data.risk_flag_keys.length : 0;
+    const hasHighWhaleOrFlags = (top10Num != null && top10Num >= 25) || riskCnt > 0 || guard !== "ALLOW";
     const dossierTitle = copyByLang({
       "zh-TW": "🔒 Helius 莊家老鼠倉溯源 & 四級賣出實測表",
       "zh-CN": "🔒 Helius 庄家老鼠仓溯源 & 四级卖出实测表",
@@ -947,23 +986,35 @@
       vi: "🔒 Truy vết ví đội lái Helius & Bảng báo giá bán 4 mức",
       en: "🔒 Helius Insider Bundle Forensics & 4-Tier Exit Ladder",
     });
-    const dossierSub = copyByLang({
-      "zh-TW": "自動剔除 LP 流動池，用 Helius 追查前十大真實持倉嘅 SOL 餘額、新錢包 (<48h) 同埋母錢包同源老鼠倉 Bundle ＋ Jupiter 實時 $500–$10K 賣出淨額。",
-      "zh-CN": "自动剔除 LP 流动池，用 Helius 追查前十大真实持仓的 SOL 余额、新钱包 (<48h) 与母钱包同源老鼠仓 Bundle ＋ Jupiter 实时 $500–$10K 卖出净额。",
-      ko: "LP 풀 자동 분리 + Helius 기반 상위 보유자 SOL 잔액·신규 지갑(<48h)·동일 모지갑 번들 추적 + Jupiter 실시간 $500~$10K 매도 수령액.",
-      en: "Separates AMM LP vaults from real EOA whales, traces SOL dust burners, fresh (<48h) wallets & shared-funder insider bundles via Helius + live Jupiter $500–$10K sell quotes.",
+    const dossierSub = hasHighWhaleOrFlags
+      ? copyByLang({
+          "zh-TW": `🕵️ ${top10Num != null ? `剔除 LP${lpLockNum >= 1 ? ` (${lpLockNum.toFixed(0)}%)` : ""} 後前十大真實持倉佔 ${top10Num.toFixed(1)}%` : "偵測到潛在風險訊號"}${riskCnt > 0 ? ` · ${riskCnt} 項鏈上警示` : ""} — 花 $${unlockUsdc}（PayAI 免 SOL Gas）即睇邊幾個係新錢包 (<48h) / 同源母錢包老鼠倉 ＋ 實測賣 $500–$10K 實收金額。`,
+          "zh-CN": `🕵️ ${top10Num != null ? `剔除 LP${lpLockNum >= 1 ? ` (${lpLockNum.toFixed(0)}%)` : ""} 后前十大真实持仓占 ${top10Num.toFixed(1)}%` : "检测到潜在风险信号"}${riskCnt > 0 ? ` · ${riskCnt} 项链上警示` : ""} — 花 $${unlockUsdc}（PayAI 免 SOL Gas）即看哪几个是新钱包 (<48h) / 同源母钱包老鼠仓 ＋ 实测卖 $500–$10K 实收金额。`,
+          ko: `🕵️ ${top10Num != null ? `LP 제외 상위 10개 지갑 보유 비중 ${top10Num.toFixed(1)}%` : "리스크 플래그 감지"} — $${unlockUsdc} (PayAI 가스비 0)로 신규 지갑(<48h)·동일 모지갑 번들 및 $500–$10K 실매도 수령액을 확인하세요.`,
+          en: `🕵️ ${top10Num != null ? `Non-LP Top-10 whales hold ${top10Num.toFixed(1)}%` : "Risk flags detected"}${riskCnt > 0 ? ` (${riskCnt} flag${riskCnt > 1 ? "s" : ""})` : ""} — unlock for $${unlockUsdc} (0 SOL gas via PayAI) to expose fresh (<48h) wallets, shared-funder insider bundles & live Jupiter $500–$10K net exit quotes.`,
+        })
+      : copyByLang({
+          "zh-TW": `🔍 想落大注前再確認？花 $${unlockUsdc}（PayAI 免 SOL Gas）查清前十大持倉係咪同源母錢包分倉，並實測即時賣出 $500 / $2K / $5K / $10K 實收淨額。`,
+          "zh-CN": `🔍 想重仓前再确认？花 $${unlockUsdc}（PayAI 免 SOL Gas）查清前十大持仓是否同源母钱包分仓，并实测即时卖出 $500 / $2K / $5K / $10K 实收净额。`,
+          ko: `🔍 대량 매수 전 최종 점검: $${unlockUsdc} (PayAI 가스비 0)로 상위 보유자 동일 자금원 번들 여부와 $500~$10K 실매도 수령액을 확인하세요.`,
+          en: `🔍 Sizing up a trade? Unlock for $${unlockUsdc} (0 SOL gas via PayAI) to verify if Top-10 wallets share a hidden funder + live Jupiter $500 / $2K / $5K / $10K net exit ladder.`,
+        });
+    const dossierPreviewLine = copyByLang({
+      "zh-TW": `${top10Num != null ? `真實大戶佔比 ${top10Num.toFixed(1)}%` : "Top-10 持倉"} · 母錢包來源 <span class="blur-tag">████←████</span> · 賣 $2K→<span class="blur-tag">$█,███</span> | 賣 $10K→<span class="blur-tag">$█,███</span>`,
+      "zh-CN": `${top10Num != null ? `真实大户占比 ${top10Num.toFixed(1)}%` : "Top-10 持仓"} · 母钱包来源 <span class="blur-tag">████←████</span> · 卖 $2K→<span class="blur-tag">$█,███</span> | 卖 $10K→<span class="blur-tag">$█,███</span>`,
+      en: `${top10Num != null ? `Non-LP Top-10: ${top10Num.toFixed(1)}%` : "Top-10 EOA"} · Funder trace <span class="blur-tag">████←████</span> · Sell $2K→<span class="blur-tag">$█,███</span> | $10K→<span class="blur-tag">$█,███</span>`,
     });
     const unlockSolBtnLbl = copyByLang({
-      "zh-TW": `👻 一鍵解鎖 (~${unlockSol} SOL · $${unlockUsdc})`,
-      "zh-CN": `👻 一键解锁 (~${unlockSol} SOL · $${unlockUsdc})`,
-      ko: `👻 원클릭 잠금해제 (~${unlockSol} SOL · $${unlockUsdc})`,
-      en: `👻 1-Click Unlock (~${unlockSol} SOL · $${unlockUsdc})`,
+      "zh-TW": `👻 用 SOL 解鎖 (~${unlockSol} SOL)`,
+      "zh-CN": `👻 用 SOL 解锁 (~${unlockSol} SOL)`,
+      ko: `👻 SOL 잠금해제 (~${unlockSol} SOL)`,
+      en: `👻 Unlock with SOL (~${unlockSol} SOL)`,
     });
     const unlockUsdcBtnLbl = copyByLang({
-      "zh-TW": `💵 用 ${unlockUsdc} USDC 解鎖`,
-      "zh-CN": `💵 用 ${unlockUsdc} USDC 解锁`,
-      ko: `💵 ${unlockUsdc} USDC 결제`,
-      en: `💵 Pay ${unlockUsdc} USDC`,
+      "zh-TW": `⚡ 免 Gas 解鎖 (${unlockUsdc} USDC)`,
+      "zh-CN": `⚡ 免 Gas 解锁 (${unlockUsdc} USDC)`,
+      ko: `⚡ 가스비 0 결제 (${unlockUsdc} USDC)`,
+      en: `⚡ ${unlockUsdc} USDC (0 SOL Gas)`,
     });
 
     const alts = Array.isArray(data.safe_alternatives) ? data.safe_alternatives : [];
@@ -1081,11 +1132,7 @@
               <span class="chip">⚡ x402 Instant</span>
             </div>
             <div class="muted" style="font-size:0.83rem">${esc(dossierSub)}</div>
-            <div class="blur-preview">
-              <span>#1 <span class="blur-tag">████...████ (██%)</span></span> ·
-              <span>#2 <span class="blur-tag">████...████ (██%)</span></span> ·
-              <span>$500→<span class="blur-tag">$███</span> | $10K→<span class="blur-tag">$█,███</span></span>
-            </div>
+            <div class="blur-preview">${dossierPreviewLine}</div>
             <div class="dossier-actions">
               <button class="btn primary small" id="btn-unlock-sol" type="button">${esc(unlockSolBtnLbl)}</button>
               <button class="btn secondary small" id="btn-unlock-usdc" type="button">${esc(unlockUsdcBtnLbl)}</button>
@@ -1309,6 +1356,23 @@
         if (!conn) {
           stEl.textContent = "Wallet connection cancelled.";
           return;
+        }
+        if (currency === "USDC" && typeof conn.wallet?.signOnlyBase64 === "function") {
+          const gasRes = await executeGaslessX402Call(
+            conn,
+            "/api/pro/dossier",
+            `/api/pro/dossier?token=${encodeURIComponent(data.mint)}&lang=${encodeURIComponent(currentLang)}`,
+            (msg) => { stEl.textContent = msg; }
+          );
+          if (gasRes.ok && gasRes.data) {
+            try { sessionStorage.setItem(`ag_dossier:${data.mint}`, JSON.stringify(gasRes.data)); } catch (_e) {}
+            renderUnlockedDossier(gasRes.data);
+            return;
+          }
+          if (gasRes.code !== "SELF_WALLET") {
+            stEl.textContent = `⚠️ ${gasRes.error || "Gasless USDC payment failed (you can also use the SOL unlock button)."}`;
+            return;
+          }
         }
         stEl.textContent = `⚡ Building ${currency} micro-payment...`;
         const bRes = await fetch("/api/pay/build-tx", {
@@ -1809,7 +1873,48 @@
   if ($("btn-boost-pay-sol")) $("btn-boost-pay-sol").onclick = () => runBoostCheckout("SOL");
   if ($("btn-boost-pay-usdc")) $("btn-boost-pay-usdc").onclick = () => runBoostCheckout("USDC");
 
+  // PayAI x402 V2 Gasless Helper (signTransaction only -> PAYMENT-SIGNATURE -> PayAI /settle)
+  async function executeGaslessX402Call(conn, endpoint, targetUrl, onStep) {
+    onStep?.("⚡ Preparing PayAI gasless x402 V2 transaction...");
+    const bRes = await fetch("/api/x402/build-gasless-tx", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ payer: conn.pubkey, endpoint }),
+    });
+    const bData = await bRes.json();
+    if (!bRes.ok || !bData.ok || !bData.transaction) {
+      return { ok: false, code: bData.code || "", error: bData.error || "Unable to build gasless x402 transaction." };
+    }
+    onStep?.(`${conn.wallet.emoji || "🔗"} Sign gasless $${Number(bData.price_usdc || 0.01).toFixed(2)} USDC authorization in ${conn.wallet.name} (0 SOL gas)...`);
+    const signedTxB64 = await conn.wallet.signOnlyBase64(bData.transaction);
+    const paymentPayload = {
+      x402Version: 2,
+      accepted: bData.accepted,
+      payload: { transaction: signedTxB64 },
+    };
+    const headerB64 = btoa(JSON.stringify(paymentPayload));
+    onStep?.("⚡ Settling gaslessly on Solana via PayAI Facilitator...");
+    const apiRes = await fetch(targetUrl, {
+      headers: { "PAYMENT-SIGNATURE": headerB64 },
+    });
+    const apiJson = await apiRes.json().catch(() => ({}));
+    let settleObj = null;
+    const settleHdr = apiRes.headers.get("PAYMENT-RESPONSE") || apiRes.headers.get("X-PAYMENT-RESPONSE") || "";
+    if (settleHdr) {
+      try { settleObj = JSON.parse(atob(settleHdr)); } catch (_e) {}
+    }
+    const txSignature = String(apiJson?.billing?.signature || settleObj?.transaction || "");
+    return {
+      ok: apiRes.ok,
+      status: apiRes.status,
+      data: apiJson,
+      signature: txSignature,
+      error: String(apiJson?.error || ""),
+    };
+  }
+
   // Developer API Key & x402 Storefront Modal
+  let x402TestCallCount = 0;
   const apiModal = $("api-storefront-modal");
   function openApiModal() {
     if (!apiModal) return;
@@ -1948,9 +2053,49 @@
     };
   }
 
+  if ($("btn-test-x402-gasless")) {
+    $("btn-test-x402-gasless").onclick = async () => {
+      const stEl = $("api-key-purchase-status");
+      if (!stEl) return;
+      stEl.classList.remove("hidden");
+      try {
+        stEl.textContent = "🔗 Connecting Solana wallet...";
+        const conn = await ensureWalletConnected();
+        if (!conn) {
+          stEl.textContent = "Wallet connection cancelled.";
+          return;
+        }
+        if (typeof conn.wallet?.signOnlyBase64 !== "function") {
+          stEl.textContent = "⚠️ Connected wallet does not support signTransaction for gasless x402 V2.";
+          return;
+        }
+        const res = await executeGaslessX402Call(
+          conn,
+          "/api/pro/clmm-range",
+          `/api/pro/clmm-range?token=SOL&capital_usd=2000&lang=${encodeURIComponent(currentLang)}`,
+          (msg) => { stEl.textContent = msg; }
+        );
+        if (!res.ok) {
+          stEl.textContent = `⚠️ ${res.error || `HTTP ${res.status} settlement failed.`}`;
+          return;
+        }
+        x402TestCallCount += 1;
+        const opt = res.data?.optimal_range || {};
+        const rangeTxt = opt.range_label ? `SOL Optimal LP Range: <strong>${esc(opt.range_label)}</strong> (7d survival ${esc(opt.survival_7d_pct)}%)` : "CLMM response unlocked";
+        const txLink = res.signature
+          ? ` · <a href="https://solscan.io/tx/${encodeURIComponent(res.signature)}" target="_blank" rel="noopener">Solscan Tx ↗</a>`
+          : "";
+        stEl.innerHTML = `✅ <strong>PayAI x402 V2 Gasless Settlement #${x402TestCallCount} Confirmed ($0.01 USDC · 0 SOL Gas)!</strong>${txLink}<br/><span class="muted">${rangeTxt} · Click again to run another verified call.</span>`;
+      } catch (err) {
+        stEl.textContent = `Wallet: ${err?.message || err}`;
+      }
+    };
+  }
+
   if (params.get("api") === "1" || params.get("setup_wsol") === "1") {
     openApiModal();
     if (params.get("setup_wsol") === "1" && $("wsol-setup-details")) {
+      $("wsol-setup-details").classList.remove("hidden");
       $("wsol-setup-details").open = true;
     }
   }

@@ -9,6 +9,7 @@ import hmac
 import json
 import os
 import re
+import secrets
 import ssl
 import struct
 import time
@@ -1338,6 +1339,160 @@ def build_unsigned_usdc_checkout_tx(
         "transaction": None,
         "solana_pay_uri": solana_pay_uri,
         "mode": "uri_fallback",
+    }
+
+
+def fetch_payai_solana_v2_extra(
+    settings: Settings,
+    supported_fetcher_fn: Callable[[], dict[str, Any]] | None = None,
+) -> dict[str, str]:
+    """Fetch live PayAI Facilitator Solana x402 V2 exact feePayer and recentBlockhash."""
+    fallback_fp = settings.effective_x402_fee_payer
+    data: dict[str, Any] = {}
+    try:
+        if supported_fetcher_fn is not None:
+            data = supported_fetcher_fn() or {}
+        else:
+            fac_base = (settings.x402_facilitator_url or "https://facilitator.payai.network").rstrip("/")
+            req = urllib.request.Request(
+                f"{fac_base}/supported",
+                headers={"Accept": "application/json", "User-Agent": "AlphaGate/1.0"},
+            )
+            with urllib.request.urlopen(req, timeout=6, context=_ssl_context()) as resp:
+                parsed = json.loads(resp.read().decode("utf-8"))
+                if isinstance(parsed, dict):
+                    data = parsed
+    except Exception:
+        data = {}
+
+    for kind in data.get("kinds") or []:
+        if not isinstance(kind, dict):
+            continue
+        if (
+            int(kind.get("x402Version") or 0) == 2
+            and str(kind.get("scheme") or "") == "exact"
+            and str(kind.get("network") or "") == settings.x402_caip2_network
+        ):
+            extra = kind.get("extra") if isinstance(kind.get("extra"), dict) else {}
+            fp = str(extra.get("feePayer") or fallback_fp).strip()
+            bh = str(extra.get("recentBlockhash") or "").strip()
+            return {"feePayer": fp if is_valid_solana_address(fp) else fallback_fp, "recentBlockhash": bh}
+
+    return {"feePayer": fallback_fp, "recentBlockhash": ""}
+
+
+def build_x402_gasless_usdc_tx(
+    settings: Settings,
+    rpc_client: SolanaRPCClient,
+    payer_pubkey: str,
+    price_usdc: float,
+    supported_fetcher_fn: Callable[[], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Build unsigned 2-signer legacy Solana SPL TransferChecked tx for PayAI x402 V2 gasless settlement."""
+    payer = (payer_pubkey or "").strip()
+    if not is_valid_solana_address(payer):
+        return {"ok": False, "code": "INVALID_WALLET", "error": "Invalid Solana wallet address."}
+
+    merchant = settings.effective_merchant_wallet
+    if payer == merchant:
+        return {
+            "ok": False,
+            "code": "SELF_WALLET",
+            "error": (
+                "Please switch to a second wallet (cannot send USDC from the merchant payout wallet "
+                "to itself in one Solana transaction)."
+            ),
+        }
+
+    amount_raw = max(1, int(round(float(price_usdc) * 1_000_000)))
+    try:
+        src = rpc_client.find_token_account(payer, settings.usdc_mint)
+    except Exception as exc:
+        return {"ok": False, "code": "RPC_ERROR", "error": f"Unable to inspect wallet USDC account: {exc}"}
+
+    if not src or int(src.get("amount_raw") or 0) < amount_raw:
+        return {
+            "ok": False,
+            "code": "INSUFFICIENT_USDC",
+            "error": f"This wallet needs at least {float(price_usdc):.2f} USDC on Solana mainnet.",
+        }
+
+    dst_pubkey = ""
+    if settings.solana_cluster.lower() != "devnet" and is_valid_solana_address(settings.jupiter_referral_account):
+        dst_pubkey = settings.jupiter_referral_account.strip()
+    if not dst_pubkey:
+        try:
+            dst = rpc_client.find_token_account(merchant, settings.usdc_mint)
+            dst_pubkey = str((dst or {}).get("pubkey") or "").strip()
+        except Exception:
+            dst_pubkey = ""
+
+    if not is_valid_solana_address(dst_pubkey):
+        return {"ok": False, "code": "MERCHANT_ATA_MISSING", "error": "Merchant USDC token account unavailable."}
+    if dst_pubkey == src["pubkey"]:
+        return {
+            "ok": False,
+            "code": "SELF_WALLET",
+            "error": "Source and destination USDC token accounts are identical. Please use a separate wallet.",
+        }
+
+    extra_info = fetch_payai_solana_v2_extra(settings, supported_fetcher_fn=supported_fetcher_fn)
+    fee_payer_str = extra_info["feePayer"]
+    bh_str = extra_info["recentBlockhash"]
+    if not bh_str:
+        try:
+            bh_str = rpc_client.get_latest_blockhash() or ""
+        except Exception:
+            bh_str = ""
+    if not bh_str:
+        return {"ok": False, "code": "BLOCKHASH_UNAVAILABLE", "error": "Unable to fetch recent Solana blockhash."}
+    if fee_payer_str in (payer, src["pubkey"], dst_pubkey):
+        return {"ok": False, "code": "FEE_PAYER_CONFLICT", "error": "PayAI fee payer conflicts with payer account."}
+
+    tok_prog = str(src.get("program_id") or TOKEN_PROGRAM_ID).strip() or TOKEN_PROGRAM_ID
+    keys = [
+        b58decode(fee_payer_str),
+        b58decode(payer),
+        b58decode(src["pubkey"]),
+        b58decode(dst_pubkey),
+        b58decode(settings.usdc_mint),
+        b58decode(COMPUTE_BUDGET_PROGRAM_ID),
+        b58decode(tok_prog),
+    ]
+    # Vary compute unit limit slightly per request so consecutive clicks inside a cached blockhash yield unique tx hashes
+    cu_limit = 35_000 + secrets.randbelow(10_000)
+    ixs = [
+        (5, [], struct.pack("<BI", 2, cu_limit)),
+        (5, [], struct.pack("<BQ", 3, 1)),
+        (6, [2, 4, 3, 1], struct.pack("<BQB", 12, amount_raw, 6)),
+    ]
+
+    msg = bytearray([2, 1, 3])
+    msg += encode_compact_u16(len(keys))
+    msg += b"".join(keys)
+    msg += b58decode(bh_str)
+    msg += encode_compact_u16(len(ixs))
+    for p_idx, accs, dat in ixs:
+        msg += bytes([p_idx]) + encode_compact_u16(len(accs)) + bytes(accs) + encode_compact_u16(len(dat)) + dat
+
+    tx_bytes = encode_compact_u16(2) + (b"\x00" * 128) + bytes(msg)
+    tx_b64 = base64.b64encode(tx_bytes).decode("ascii")
+    return {
+        "ok": True,
+        "transaction": tx_b64,
+        "x402Version": 2,
+        "price_usdc": round(float(price_usdc), 4),
+        "amount_raw": str(amount_raw),
+        "fee_payer": fee_payer_str,
+        "accepted": {
+            "scheme": "exact",
+            "network": settings.x402_caip2_network,
+            "amount": str(amount_raw),
+            "asset": settings.usdc_mint,
+            "payTo": merchant,
+            "maxTimeoutSeconds": 120,
+            "extra": {"feePayer": fee_payer_str},
+        },
     }
 
 

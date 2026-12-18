@@ -910,7 +910,8 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertIn("EN:", x_posts[0])
         self.assertIn("繁:", x_posts[0])
         self.assertIn("KR:", x_posts[0])
-        self.assertIn("More detail in WebSite/Telegram Channel", x_posts[0])
+        self.assertIn("TG Bot: AlphaGateSol_bot", x_posts[0])
+        self.assertNotIn("@AlphaGateSol_bot", x_posts[0])
         self.assertNotIn("http", x_posts[0])
         self.assertNotIn("alphagate402.xyz", x_posts[0])
 
@@ -1796,6 +1797,106 @@ class AlphaGateTestSuite(unittest.TestCase):
         pruned = self.store.prune_expired()
         self.assertGreaterEqual(pruned["pruned_cache"], 1)
         self.assertGreaterEqual(pruned["pruned_rate_limits"], 1)
+
+    def test_35_gasless_x402_tx_builder_autopost_ranking_and_hidden_merchant_ui(self) -> None:
+        from alphagate.social_autopost import SocialAutoPoster
+        from alphagate.solana_pay import b58decode
+
+        fake_bh = b58encode(b"\x19" * 32)
+        fee_payer = self.settings.effective_x402_fee_payer
+        self.app.facilitator_supported_fn = lambda: {
+            "kinds": [
+                {
+                    "x402Version": 2,
+                    "scheme": "exact",
+                    "network": self.settings.x402_caip2_network,
+                    "extra": {"feePayer": fee_payer, "recentBlockhash": fake_bh},
+                }
+            ]
+        }
+
+        # 1. Rejects self-payment (merchant wallet sending to itself)
+        st_self, _, raw_self = self._req(
+            "/api/x402/build-gasless-tx",
+            method="POST",
+            body={"payer": self.settings.effective_merchant_wallet, "endpoint": "/api/pro/clmm-range"},
+        )
+        self.assertEqual(st_self, 400)
+        self.assertEqual(json.loads(raw_self).get("code"), "SELF_WALLET")
+
+        # 2. Builds valid 2-signer PayAI gasless USDC transaction with distinct tx bytes per call
+        st_g1, _, raw_g1 = self._req(
+            "/api/x402/build-gasless-tx",
+            method="POST",
+            body={"payer": TEST_PAYER, "endpoint": "/api/pro/clmm-range"},
+        )
+        self.assertEqual(st_g1, 200)
+        g1 = json.loads(raw_g1)
+        self.assertTrue(g1["ok"])
+        self.assertEqual(g1["amount_raw"], "10000")
+        self.assertEqual(g1["fee_payer"], fee_payer)
+        self.assertEqual(g1["accepted"]["amount"], "10000")
+        self.assertEqual(g1["accepted"]["extra"]["feePayer"], fee_payer)
+
+        tx_bytes = base64.b64decode(g1["transaction"])
+        self.assertEqual(tx_bytes[0], 2)  # 2 signature slots
+        self.assertEqual(tx_bytes[1:129], b"\x00" * 128)
+        msg = tx_bytes[129:]
+        self.assertEqual(list(msg[:3]), [2, 1, 3])  # header: 2 signers (1 ro), 3 ro unsigned
+        self.assertEqual(msg[3], 7)  # 7 account keys
+        self.assertEqual(msg[4:36], b58decode(fee_payer))
+        self.assertEqual(msg[36:68], b58decode(TEST_PAYER))
+
+        # Dossier endpoint quotes 0.02 USDC (20000 raw)
+        st_dos, _, raw_dos = self._req(
+            "/api/x402/build-gasless-tx",
+            method="POST",
+            body={"payer": TEST_PAYER, "endpoint": "/api/pro/dossier"},
+        )
+        self.assertEqual(st_dos, 200)
+        self.assertEqual(json.loads(raw_dos)["amount_raw"], "20000")
+
+        # Repeated calls for same endpoint yield distinct tx bytes (varied CU limit nonce)
+        tx_set = {g1["transaction"]}
+        for _ in range(4):
+            _, _, r_next = self._req(
+                "/api/x402/build-gasless-tx",
+                method="POST",
+                body={"payer": TEST_PAYER, "endpoint": "/api/pro/clmm-range"},
+            )
+            tx_set.add(json.loads(r_next)["transaction"])
+        self.assertGreaterEqual(len(tx_set), 3)
+
+        # 3. Autopost candidate ranker prefers high-volume / flagged token over quiet token
+        x_posts: list[str] = []
+        poster = SocialAutoPoster(
+            self.settings,
+            self.store,
+            self.engines,
+            x_poster_fn=lambda txt: (x_posts.append(txt) or True),
+        )
+        quiet_mint = KNOWN_TOKENS["BONK"]["mint"]
+        self.store.cache_delete(f"autoposted:{quiet_mint}")
+        self.store.cache_delete(f"autoposted:{TRAP_MINT}")
+        orig_pick = self.engines.pick_spotlight_tokens
+        try:
+            self.engines.pick_spotlight_tokens = lambda limit=12: [  # type: ignore[assignment]
+                {"mint": quiet_mint, "symbol": "BONK", "name": "Bonk", "is_new_pool": False, "volume_24h_usd": 9_500_000.0},
+                {"mint": TRAP_MINT, "symbol": "RUGX", "name": "Rug Trap", "is_new_pool": True, "volume_24h_usd": 480_000.0},
+            ]
+            res_post = poster.post_next_spotlight()
+        finally:
+            self.engines.pick_spotlight_tokens = orig_pick  # type: ignore[assignment]
+        self.assertTrue(res_post["posted"])
+        self.assertEqual(res_post["mint"], TRAP_MINT)
+        self.assertIn("TG Bot: AlphaGateSol_bot", x_posts[0])
+
+        # 4. Public index.html hides merchant-only WSOL setup by default and exposes 1-click PayAI tester
+        st_idx, _, raw_idx = self._req("/")
+        self.assertEqual(st_idx, 200)
+        html_txt = raw_idx.decode("utf-8")
+        self.assertIn('id="btn-test-x402-gasless"', html_txt)
+        self.assertIn('id="wsol-setup-details" class="hidden"', html_txt)
 
 
 if __name__ == "__main__":

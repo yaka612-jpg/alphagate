@@ -30,6 +30,7 @@ from .solana_pay import (
     build_unsigned_sol_checkout_tx,
     build_unsigned_usdc_checkout_tx,
     build_x402_challenge,
+    build_x402_gasless_usdc_tx,
     build_x402_v2_header_payload,
     derive_associated_token_address,
     encode_x402_header_b64,
@@ -56,6 +57,7 @@ class AlphaGateApp:
         public_tg_bot: PublicTelegramCheckBot | None = None,
         social_autopost: SocialAutoPoster | None = None,
         facilitator_post_fn: Any = None,
+        facilitator_supported_fn: Any = None,
     ) -> None:
         self.settings = settings
         self.store = store or AlphaGateStore(settings.database_path)
@@ -64,6 +66,7 @@ class AlphaGateApp:
         self.polyquant = polyquant or PolyQuantBridge(settings)
         self.notifier = notifier or OwnerTelegramNotifier(settings)
         self.facilitator_post_fn = facilitator_post_fn
+        self.facilitator_supported_fn = facilitator_supported_fn
         self.public_tg_bot = public_tg_bot or PublicTelegramCheckBot(
             settings,
             self.engines,
@@ -1239,6 +1242,24 @@ def make_handler(app: AlphaGateApp):
                 res = harvest_trending_solana_tokens(app.settings, app.store)
                 app.store.cache_set("seo_harvest_cooldown", True, ttl_sec=120.0)
                 self._send_json(200, {"status": "ok", **res})
+                return
+
+            if path == "/api/x402/build-gasless-tx":
+                payer = str(body.get("payer") or body.get("account") or "").strip()
+                endpoint = str(body.get("endpoint") or "/api/pro/clmm-range").strip()
+                price_usdc = (
+                    app.settings.x402_price_dossier_usdc
+                    if endpoint == "/api/pro/dossier"
+                    else app.settings.x402_price_alpha_usdc
+                )
+                res = build_x402_gasless_usdc_tx(
+                    app.settings,
+                    app.rpc,
+                    payer,
+                    price_usdc,
+                    supported_fetcher_fn=app.facilitator_supported_fn,
+                )
+                self._send_json(200 if res.get("ok") else 400, res)
                 return
 
             if path in ("/api/pay/build-tx", "/api/actions/subscribe"):

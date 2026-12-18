@@ -73,12 +73,15 @@
         <div class="plan-box">
           <div>
             <span class="chip">⚡ x402 V2 Gasless</span>
-            <div class="plan-price">$0.02 <small class="muted">/ call</small></div>
+            <div class="plan-price">$0.01–$0.02 <small class="muted">/ call</small></div>
             <p class="muted" style="font-size:0.82rem;margin:6px 0">
-              Zero signup. Pay per call via <code>@x402/svm</code> (PayAI gasless facilitator on <code>solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp</code>) or native SOL.
+              Zero signup · 0 SOL gas. Pay per call via <code>@x402/svm</code> (PayAI gasless facilitator on <code>solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp</code>) or test live in 1 click below.
             </p>
           </div>
-          <a class="btn secondary small" href="/.well-known/x402.json" target="_blank" rel="noopener">📄 View x402 V2 Manifest</a>
+          <div class="row">
+            <button class="btn primary small" id="btn-test-x402-gasless" type="button">⚡ Live PayAI Call ($0.01)</button>
+            <a class="btn secondary small" href="/.well-known/x402.json" target="_blank" rel="noopener">📄 Manifest</a>
+          </div>
         </div>
 
         <div class="plan-box featured">
@@ -130,7 +133,7 @@
 POST https://alphagate402.xyz/mcp</div>
       </details>
 
-      <details id="wsol-setup-details" style="margin-top:10px">
+      <details id="wsol-setup-details" class="hidden" style="margin-top:10px">
         <summary>⚙️ Merchant Native Jupiter WSOL Fee Account Status</summary>
         <div class="row" style="margin-top:8px">
           <span class="muted" style="font-size:0.8rem">Initialize merchant WSOL ATA (~0.00204 SOL refundable rent) so 100% of SOL swaps settle inside Jupiter's official feeAccount without external EOA transfer prompts.</span>
