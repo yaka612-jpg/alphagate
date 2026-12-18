@@ -217,6 +217,44 @@ class OwnerTelegramNotifier:
         )
         self._enqueue(msg)
 
+    def notify_x402_quote_probe(
+        self,
+        endpoint_label: str,
+        amount_usdc: float,
+        lang: str,
+        client_ip: str,
+        user_agent: str,
+    ) -> None:
+        if not self.enabled or self._is_ignored_actor(client_ip, user_agent):
+            return
+        if not self._check_cooldown(f"x402_probe:{client_ip}:{endpoint_label}", 3600.0, is_free_tier=True):
+            return
+        msg = (
+            f"🤖 [AlphaGate x402 API 詢價] 外部 Agent/目錄讀取 {float(amount_usdc):.2f} USDC 報價單 ({endpoint_label})\n"
+            f"語系: {lang} · 來源: {_mask_ip(client_ip)} ({_short_ua(user_agent)})"
+        )
+        self._enqueue(msg)
+
+    def notify_payment_failed(
+        self,
+        endpoint_label: str,
+        amount_usdc: float,
+        reason: str,
+        lang: str,
+        client_ip: str,
+        user_agent: str,
+    ) -> None:
+        if not self.enabled or self._is_ignored_actor(client_ip, user_agent):
+            return
+        if not self._check_cooldown(f"pay_fail:{client_ip}:{endpoint_label}", 120.0, is_free_tier=False):
+            return
+        msg = (
+            f"⚠️ [AlphaGate 付款結算失敗] 收到 {float(amount_usdc):.2f} USDC 付款憑證但未通過 ({endpoint_label})\n"
+            f"原因: {str(reason or 'unknown')[:160]}\n"
+            f"來源: {_mask_ip(client_ip)} ({_short_ua(user_agent)})"
+        )
+        self._enqueue(msg)
+
     def notify_swap_intent(
         self,
         symbol: str,

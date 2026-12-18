@@ -889,23 +889,35 @@ def settle_via_x402_facilitator(
     """Verify and gaslessly settle a client-signed Solana x402 payload via PayAI Facilitator."""
     raw_amount = str(int(round(float(price_usdc) * 1_000_000)))
     ver_num = int(payment_payload.get("x402Version") or 2)
+    accepted_obj = payment_payload.get("accepted") if isinstance(payment_payload.get("accepted"), dict) else {}
     net = str(
         payment_payload.get("network")
+        or accepted_obj.get("network")
         or (settings.x402_network if ver_num == 1 else settings.x402_caip2_network)
     )
-    requirements: dict[str, Any] = {
-        "scheme": "exact",
-        "network": net,
-        "amount": raw_amount,
-        "maxAmountRequired": raw_amount,
-        "resource": f"{settings.public_base_url}{resource_path}",
-        "description": description,
-        "mimeType": "application/json",
-        "payTo": settings.effective_merchant_wallet,
-        "maxTimeoutSeconds": 120,
-        "asset": settings.usdc_mint,
-        "extra": {"feePayer": settings.effective_x402_fee_payer},
-    }
+    if ver_num >= 2:
+        requirements: dict[str, Any] = {
+            "scheme": "exact",
+            "network": net,
+            "amount": raw_amount,
+            "asset": settings.usdc_mint,
+            "payTo": settings.effective_merchant_wallet,
+            "maxTimeoutSeconds": 120,
+            "extra": {"feePayer": settings.effective_x402_fee_payer},
+        }
+    else:
+        requirements = {
+            "scheme": "exact",
+            "network": net,
+            "maxAmountRequired": raw_amount,
+            "resource": f"{settings.public_base_url}{resource_path}",
+            "description": description,
+            "mimeType": "application/json",
+            "payTo": settings.effective_merchant_wallet,
+            "maxTimeoutSeconds": 120,
+            "asset": settings.usdc_mint,
+            "extra": {"feePayer": settings.effective_x402_fee_payer},
+        }
     req_body = {
         "x402Version": ver_num,
         "paymentPayload": payment_payload,
@@ -923,32 +935,48 @@ def settle_via_x402_facilitator(
             headers={"Content-Type": "application/json", "User-Agent": "AlphaGate/1.0"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=15, context=ctx) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        try:
+            with urllib.request.urlopen(req, timeout=15, context=ctx) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="ignore")
+            try:
+                parsed_err = json.loads(err_body)
+                if isinstance(parsed_err, dict):
+                    return parsed_err
+            except Exception:
+                pass
+            raise RuntimeError(f"HTTP {exc.code}: {err_body[:200]}") from exc
 
     try:
         v_res = _post_fac("/verify", req_body)
     except Exception as exc:
+        print(f"[x402] verify_error ver={ver_num} path={resource_path} err={exc}", flush=True)
         return {"verified": False, "reason": f"x402 facilitator verify failed: {exc}"}
 
     if not v_res.get("isValid"):
         reason = v_res.get("invalidMessage") or v_res.get("invalidReason") or "Invalid x402 payment payload"
+        print(f"[x402] verify_rejected ver={ver_num} path={resource_path} reason={reason}", flush=True)
         return {"verified": False, "reason": str(reason)}
 
     try:
         s_res = _post_fac("/settle", req_body)
     except Exception as exc:
+        print(f"[x402] settle_error ver={ver_num} path={resource_path} err={exc}", flush=True)
         return {"verified": False, "reason": f"x402 facilitator settle failed: {exc}"}
 
     tx_sig = str(s_res.get("transaction") or s_res.get("txHash") or "").strip()
     if not s_res.get("success") or not tx_sig:
         reason = s_res.get("errorMessage") or s_res.get("errorReason") or "Facilitator settlement rejected"
+        print(f"[x402] settle_rejected ver={ver_num} path={resource_path} reason={reason}", flush=True)
         return {"verified": False, "reason": str(reason)}
 
+    payer_str = str(s_res.get("payer") or v_res.get("payer") or "x402_agent")
+    print(f"[x402] settled ver={ver_num} path={resource_path} tx={tx_sig} payer={payer_str}", flush=True)
     return {
         "verified": True,
         "signature": tx_sig,
-        "payer": str(s_res.get("payer") or v_res.get("payer") or "x402_agent"),
+        "payer": payer_str,
         "network": str(s_res.get("network") or net),
         "currency": "USDC",
         "amount_usdc": round(float(price_usdc), 6),

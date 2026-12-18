@@ -93,6 +93,12 @@ def make_handler(app: AlphaGateApp):
                 return forwarded.split(",")[0].strip()
             return str(self.client_address[0] if self.client_address else "127.0.0.1")
 
+        def _has_payment_attempt_headers(self) -> bool:
+            for h in ("PAYMENT-SIGNATURE", "X-PAYMENT", "X-Payment-Signature", "Authorization", "X-API-Key"):
+                if (self.headers.get(h) or "").strip():
+                    return True
+            return False
+
         def _read_json(self) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0") or 0)
             if length <= 0:
@@ -802,13 +808,24 @@ def make_handler(app: AlphaGateApp):
                     facilitator_post_fn=app.facilitator_post_fn,
                 )
                 if not ok:
-                    app.notifier.notify_checkout_intent(
-                        f"/api/pro/dossier ({token_q})",
-                        app.settings.x402_price_dossier_usdc,
-                        lang,
-                        self._client_ip(),
-                        self.headers.get("User-Agent", ""),
-                    )
+                    if self._has_payment_attempt_headers():
+                        print(f"[x402-attempt-failed] path={path} ip={self._client_ip()} err={info.get('error')}", flush=True)
+                        app.notifier.notify_payment_failed(
+                            f"/api/pro/dossier ({token_q})",
+                            app.settings.x402_price_dossier_usdc,
+                            str(info.get("error") or "Payment verification failed"),
+                            lang,
+                            self._client_ip(),
+                            self.headers.get("User-Agent", ""),
+                        )
+                    else:
+                        app.notifier.notify_x402_quote_probe(
+                            f"/api/pro/dossier ({token_q})",
+                            app.settings.x402_price_dossier_usdc,
+                            lang,
+                            self._client_ip(),
+                            self.headers.get("User-Agent", ""),
+                        )
                     self._send_json(
                         402,
                         info,
@@ -862,13 +879,24 @@ def make_handler(app: AlphaGateApp):
                     facilitator_post_fn=app.facilitator_post_fn,
                 )
                 if not ok:
-                    app.notifier.notify_checkout_intent(
-                        f"/api/pro/clmm-range ({token_q})",
-                        app.settings.x402_price_alpha_usdc,
-                        lang,
-                        self._client_ip(),
-                        self.headers.get("User-Agent", ""),
-                    )
+                    if self._has_payment_attempt_headers():
+                        print(f"[x402-attempt-failed] path={path} ip={self._client_ip()} err={info.get('error')}", flush=True)
+                        app.notifier.notify_payment_failed(
+                            f"/api/pro/clmm-range ({token_q})",
+                            app.settings.x402_price_alpha_usdc,
+                            str(info.get("error") or "Payment verification failed"),
+                            lang,
+                            self._client_ip(),
+                            self.headers.get("User-Agent", ""),
+                        )
+                    else:
+                        app.notifier.notify_x402_quote_probe(
+                            f"/api/pro/clmm-range ({token_q})",
+                            app.settings.x402_price_alpha_usdc,
+                            lang,
+                            self._client_ip(),
+                            self.headers.get("User-Agent", ""),
+                        )
                     self._send_json(
                         402,
                         info,

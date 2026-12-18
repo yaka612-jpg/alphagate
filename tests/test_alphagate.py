@@ -1124,6 +1124,7 @@ class AlphaGateTestSuite(unittest.TestCase):
             fac_calls.append(endpoint)
             self.assertEqual(body["paymentRequirements"]["payTo"], TEST_MERCHANT)
             self.assertEqual(body["paymentRequirements"]["amount"], "20000")
+            self.assertNotIn("maxAmountRequired", body["paymentRequirements"])
             if endpoint == "/verify":
                 return {"isValid": True, "payer": TEST_PAYER}
             if endpoint == "/settle":
@@ -1663,6 +1664,75 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertLessEqual(rep["safety_score"], 35)
         self.assertEqual(rep["swap_guard"], "BLOCK")
         self.assertEqual(rep["canonical_token"]["mint"], canon_mint)
+
+    def test_33_payai_strict_v2_and_v1_requirements_and_probe_vs_fail_alerts(self) -> None:
+        from alphagate.notifier import OwnerTelegramNotifier
+
+        sent_msgs: list[str] = []
+        self.app.notifier = OwnerTelegramNotifier(self.settings, sender_fn=lambda txt: (sent_msgs.append(txt) or True))
+        user_hdr = {"X-Forwarded-For": "198.51.100.88", "User-Agent": "x402-agent/2.0"}
+
+        # 1. Unpaid GET /api/pro/clmm-range sends x402 API 詢價 (not 付款結算失敗)
+        st_probe, _, _ = self._req("/api/pro/clmm-range?token=SOL", headers=user_hdr)
+        self.assertEqual(st_probe, 402)
+        self.assertIn("x402 API 詢價", sent_msgs[-1])
+
+        # 2. Standard @x402/core V2 payload (network inside accepted.network) passes strict V2 requirements
+        seen_reqs: list[dict[str, Any]] = []
+
+        def _strict_fac(endpoint: str, body: dict[str, Any]) -> dict[str, Any]:
+            seen_reqs.append(dict(body["paymentRequirements"]))
+            if endpoint == "/verify":
+                return {"isValid": True, "payer": TEST_PAYER}
+            return {
+                "success": True,
+                "transaction": "5StrictV2Sig" + ("1" * 76),
+                "network": body["paymentRequirements"]["network"],
+                "payer": TEST_PAYER,
+            }
+
+        self.app.facilitator_post_fn = _strict_fac
+        v2_core_hdr = base64.b64encode(
+            json.dumps(
+                {
+                    "x402Version": 2,
+                    "accepted": {
+                        "scheme": "exact",
+                        "network": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+                        "amount": "10000",
+                    },
+                    "payload": {"transaction": "AAAA"},
+                }
+            ).encode("utf-8")
+        ).decode("ascii")
+        st_v2, _, _ = self._req("/api/pro/clmm-range?token=SOL", headers={**user_hdr, "PAYMENT-SIGNATURE": v2_core_hdr})
+        self.assertEqual(st_v2, 200)
+        self.assertEqual(seen_reqs[0]["amount"], "10000")
+        self.assertNotIn("maxAmountRequired", seen_reqs[0])
+        self.assertIn("真錢入帳", sent_msgs[-1])
+
+        # 3. V1 payload sends maxAmountRequired (without V2 amount)
+        seen_reqs.clear()
+        self.app.facilitator_post_fn = lambda ep, body: (
+            (seen_reqs.append(dict(body["paymentRequirements"])) or {"isValid": True, "payer": TEST_PAYER})
+            if ep == "/verify"
+            else {"success": True, "transaction": "5StrictV1Sig" + ("2" * 76), "network": "solana", "payer": TEST_PAYER}
+        )
+        v1_hdr = base64.b64encode(
+            json.dumps({"x402Version": 1, "scheme": "exact", "network": "solana", "payload": {"transaction": "AAAA"}}).encode("utf-8")
+        ).decode("ascii")
+        st_v1, _, _ = self._req("/api/pro/clmm-range?token=SOL", headers={**user_hdr, "X-PAYMENT": v1_hdr})
+        self.assertEqual(st_v1, 200)
+        self.assertEqual(seen_reqs[0]["maxAmountRequired"], "10000")
+        self.assertNotIn("amount", seen_reqs[0])
+
+        # 4. Failed payment credential sends 付款結算失敗 with exact facilitator reason
+        self.app.facilitator_post_fn = lambda ep, body: {"isValid": False, "invalidMessage": "insufficient_funds"}
+        st_fail, _, raw_fail = self._req("/api/pro/clmm-range?token=SOL", headers={**user_hdr, "PAYMENT-SIGNATURE": v2_core_hdr})
+        self.assertEqual(st_fail, 402)
+        self.assertIn("insufficient_funds", json.loads(raw_fail)["error"])
+        self.assertIn("付款結算失敗", sent_msgs[-1])
+        self.assertIn("insufficient_funds", sent_msgs[-1])
 
 
 if __name__ == "__main__":
