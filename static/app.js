@@ -651,9 +651,18 @@
 
     function shortFlagHeadline(rawFlag) {
       let s = String(rawFlag || "").replace(/^[⚠️🚨✅\s]+/, "").trim();
-      s = s.split(/[（(。]| — /)[0].trim();
-      if (s.length > 26) s = s.slice(0, 25).trim() + "…";
-      return s;
+      s = s.split(/[（(。]| — /)[0].replace(/\.$/, "").trim();
+      if (xWeightedLen(s) <= 46) return s;
+      let acc = "";
+      for (const ch of s) {
+        if (xWeightedLen(acc + ch) > 44) break;
+        acc += ch;
+      }
+      if (/\s/.test(acc) && /[A-Za-z]$/.test(acc)) {
+        const lastSpace = acc.lastIndexOf(" ");
+        if (lastSpace >= 16) acc = acc.slice(0, lastSpace);
+      }
+      return acc.trim() + "…";
     }
 
     function buildShareCtx() {
@@ -713,7 +722,7 @@
             `📌 ${noteDisp}`,
             "",
             `CA: ${data.mint}`,
-            `🤖 TG 秒查: @AlphaGateSol_bot · NFA/DYOR`,
+            `🤖 TG 搜 AlphaGateSol_bot · 直連見 Bio · NFA`,
           ].join("\n");
         }
         if (currentLang === "zh-CN") {
@@ -726,7 +735,7 @@
             `📌 ${noteDisp}`,
             "",
             `CA: ${data.mint}`,
-            `🤖 TG 秒查: @AlphaGateSol_bot · NFA/DYOR`,
+            `🤖 TG 搜 AlphaGateSol_bot · 直连见 Bio · NFA`,
           ].join("\n");
         }
         if (currentLang === "ko") {
@@ -739,7 +748,7 @@
             `📌 ${noteDisp}`,
             "",
             `CA: ${data.mint}`,
-            `🤖 TG 봇: @AlphaGateSol_bot · NFA/DYOR`,
+            `🤖 TG 검색 AlphaGateSol_bot · 링크 Bio · NFA`,
           ].join("\n");
         }
         return [
@@ -751,7 +760,7 @@
           `📌 ${noteDisp}`,
           "",
           `CA: ${data.mint}`,
-          `🤖 TG Check: @AlphaGateSol_bot · NFA/DYOR`,
+          `🤖 TG: AlphaGateSol_bot · Links in Bio · NFA`,
         ].join("\n");
       };
 
