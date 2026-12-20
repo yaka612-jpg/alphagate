@@ -121,21 +121,24 @@ def make_handler(app: AlphaGateApp):
             content_type: str,
             extra_headers: dict[str, str] | None = None,
         ) -> None:
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header(
-                "Access-Control-Expose-Headers",
-                "X-Payment-Required, PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-PAYMENT-RESPONSE, X-Action-Version, X-Blockchain-Ids",
-            )
-            self.send_header("Cache-Control", "no-store")
-            if extra_headers:
-                for k, v in extra_headers.items():
-                    self.send_header(k, v)
-            self.end_headers()
-            if not getattr(self, "_suppress_body", False):
-                self.wfile.write(data)
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header(
+                    "Access-Control-Expose-Headers",
+                    "X-Payment-Required, PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-PAYMENT-RESPONSE, X-Action-Version, X-Blockchain-Ids",
+                )
+                self.send_header("Cache-Control", "no-store")
+                if extra_headers:
+                    for k, v in extra_headers.items():
+                        self.send_header(k, v)
+                self.end_headers()
+                if not getattr(self, "_suppress_body", False):
+                    self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                return
 
         def _send_json(
             self,
@@ -516,6 +519,7 @@ def make_handler(app: AlphaGateApp):
                     200,
                     {
                         "rules": [
+                            {"pathPattern": "/blink/swap*", "apiPath": "/api/actions/swap*"},
                             {"pathPattern": "/api/actions/swap*", "apiPath": "/api/actions/swap*"},
                             {"pathPattern": "/api/actions/subscribe*", "apiPath": "/api/actions/subscribe*"},
                         ]
@@ -526,20 +530,55 @@ def make_handler(app: AlphaGateApp):
             if path == "/api/actions/swap":
                 lang = self._resolve_req_lang(qs)
                 mint = (qs.get("mint") or [KNOWN_TOKENS["SOL"]["mint"]])[0].strip()
-                amount_usd = float((qs.get("amount_usd") or ["100"])[0])
+                amount_usd = float((qs.get("amount_usd") or ["50"])[0])
                 ui = UI_STRINGS[lang]
                 try:
                     preview = app.engines.quick_risk_preview(mint, lang=lang)
+                    q_mint = urllib.parse.quote(preview.get("mint") or mint)
+                    is_blocked = preview["swap_guard"] == "BLOCK"
+                    dossier_url = f"{app.settings.public_base_url}/{lang}?token={q_mint}&unlock=1"
+                    action_payload: dict[str, Any] = {
+                        "type": "action",
+                        "icon": f"{app.settings.public_base_url}/favicon.ico",
+                        "title": f"AlphaGate {ui['cta_swap_safe']}: ${preview['symbol']} ({preview['safety_score']}/100)",
+                        "description": (
+                            f"{preview['localized_summary']} · 0.5% AlphaGate Jupiter fee · "
+                            f"$0.02 Insider Dossier: {dossier_url}"
+                        ),
+                        "label": f"{ui['cta_swap_safe']} (0.1 SOL / ${amount_usd:.0f} USDC)",
+                        "disabled": is_blocked,
+                    }
+                    if not is_blocked:
+                        action_payload["links"] = {
+                            "actions": [
+                                {
+                                    "type": "transaction",
+                                    "label": "⚡ Buy 0.1 SOL",
+                                    "href": f"/api/actions/swap?mint={q_mint}&input_token=SOL&input_amount=0.1&lang={lang}",
+                                },
+                                {
+                                    "type": "transaction",
+                                    "label": "⚡ Buy 0.5 SOL",
+                                    "href": f"/api/actions/swap?mint={q_mint}&input_token=SOL&input_amount=0.5&lang={lang}",
+                                },
+                                {
+                                    "type": "transaction",
+                                    "label": "💵 Buy $50 USDC",
+                                    "href": f"/api/actions/swap?mint={q_mint}&input_token=USDC&amount_usd=50&lang={lang}",
+                                },
+                                {
+                                    "type": "transaction",
+                                    "label": "⚡ Custom SOL",
+                                    "href": f"/api/actions/swap?mint={q_mint}&input_token=SOL&input_amount={{amount}}&lang={lang}",
+                                    "parameters": [
+                                        {"name": "amount", "label": "SOL amount (e.g. 0.25)", "required": True}
+                                    ],
+                                },
+                            ]
+                        }
                     self._send_json(
                         200,
-                        {
-                            "type": "action",
-                            "icon": f"{app.settings.public_base_url}/favicon.ico",
-                            "title": f"AlphaGate {ui['cta_swap_safe']}: {preview['symbol']} ({preview['safety_score']}/100)",
-                            "description": preview["localized_summary"],
-                            "label": f"{ui['cta_swap_safe']} (${amount_usd:.0f} USDC)",
-                            "disabled": preview["swap_guard"] == "BLOCK",
-                        },
+                        action_payload,
                         extra_headers={"X-Action-Version": "2.1.3", "X-Blockchain-Ids": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"},
                     )
                 except Exception as exc:
@@ -1200,27 +1239,57 @@ def make_handler(app: AlphaGateApp):
 
             if path == "/api/actions/swap":
                 mint = (qs.get("mint") or [body.get("mint") or KNOWN_TOKENS["SOL"]["mint"]])[0]
-                amount_usd = float((qs.get("amount_usd") or [body.get("amount_usd") or "100"])[0])
+                amount_usd = float((qs.get("amount_usd") or [body.get("amount_usd") or "50"])[0])
                 account = str(body.get("account") or "")
+                raw_in_tok = str((qs.get("input_token") or [body.get("input_token") or ""])[0] or "").strip().upper()
+                body_data = body.get("data") if isinstance(body.get("data"), dict) else {}
+                raw_in_amt = str(
+                    (qs.get("input_amount") or [body.get("input_amount") or body_data.get("amount") or ""])[0] or ""
+                ).strip()
+                in_amt: float | None = None
+                if raw_in_amt and raw_in_amt != "{amount}":
+                    try:
+                        parsed_amt = float(raw_in_amt)
+                        if parsed_amt > 0:
+                            in_amt = parsed_amt
+                    except ValueError:
+                        in_amt = None
+                in_tok = raw_in_tok or ("SOL" if in_amt is not None else "USDC")
                 try:
                     preview = app.engines.quick_risk_preview(mint, lang=lang)
                     if preview["swap_guard"] == "BLOCK":
                         self._send_json(403, {"message": "Blocked by AlphaGate Pre-Trade Guard."})
                         return
-                    swap = app.engines.build_swap_quote(mint, amount_usd=amount_usd, user_public_key=account, lang=lang)
+                    swap = app.engines.build_swap_quote(
+                        mint,
+                        amount_usd=amount_usd,
+                        user_public_key=account,
+                        lang=lang,
+                        input_token=in_tok,
+                        input_amount=in_amt,
+                    )
+                    eff_usd = float(swap.get("amount_usd") or amount_usd)
+                    eff_in_sym = str(swap.get("input_symbol") or in_tok)
+                    eff_in_amt = float(swap.get("input_amount") or (in_amt if in_amt is not None else eff_usd))
                     app.notifier.notify_swap_intent(
                         swap["output_symbol"],
-                        amount_usd,
+                        eff_usd,
                         float(swap.get("est_net_integrator_fee_usd") or 0.0),
                         lang,
                         self._client_ip(),
                         channel="Blink",
+                        input_symbol=eff_in_sym,
+                        input_amount=eff_in_amt,
+                        has_wallet=bool(account),
                     )
                     self._send_json(
                         200,
                         {
                             "transaction": swap.get("swap_transaction_b64") or "",
-                            "message": f"AlphaGate Safe Swap: {amount_usd:.0f} USDC -> {swap['output_symbol']} ({swap['platform_fee_bps']} bps referral guard).",
+                            "message": (
+                                f"AlphaGate Safe Swap: {eff_in_amt:g} {eff_in_sym} -> {swap['output_symbol']} "
+                                f"({swap['platform_fee_bps']} bps referral guard)."
+                            ),
                             "jupiter_web_url": swap["jupiter_web_url"],
                         },
                         extra_headers={"X-Action-Version": "2.1.3", "X-Blockchain-Ids": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"},

@@ -146,6 +146,7 @@ def render_seo_token_report_html(
       </div>
       <div class="actions">
         <a class="btn primary" href="/{norm}?token={html.escape(mint or symbol)}">⚡ {html.escape(ui["cta_swap_safe"])} (Buy / Sell)</a>
+        <a class="btn secondary" href="/{norm}?token={html.escape(mint or symbol)}&amp;unlock=1">🔓 $0.02 Insider Dossier (0 Gas)</a>
         {swap_cta_html}
       </div>
       <p style="margin:18px 0 0;color:#94a3b8;font-size:.82rem">NFA / DYOR — Safety scores are automated on-chain heuristics, not investment advice. Swaps executed via AlphaGate include a 0.5% platform fee shown in your wallet before signing.</p>

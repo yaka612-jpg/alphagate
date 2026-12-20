@@ -115,7 +115,11 @@ def format_tg_report_card(
     lines.append("NFA / DYOR · 0.5% platform fee on AlphaGate swaps")
 
     base = base_url.rstrip("/")
-    term_url = f"{base}/{norm}?token={urllib.parse.quote(mint or sym)}"
+    q_tok = urllib.parse.quote(mint or sym)
+    term_url = f"{base}/{norm}?token={q_tok}"
+    dossier_url = f"{base}/{norm}?token={q_tok}&unlock=1"
+    blink_action_url = f"{base}/api/actions/swap?mint={q_tok}&input_token=SOL&input_amount=0.1&lang={norm}"
+    blink_dial_url = f"https://dial.to/?action=solana-action:{urllib.parse.quote(blink_action_url, safe='')}"
     phantom_url = (
         f"https://phantom.app/ul/browse/{urllib.parse.quote(term_url + '&inapp=1', safe='')}"
         f"?ref={urllib.parse.quote(base, safe='')}"
@@ -131,9 +135,12 @@ def format_tg_report_card(
     gmgn_url = str(plinks.get("gmgn_web_url") or f"https://gmgn.ai/sol/token/{mint}")
     trojan_url = str(plinks.get("trojan_tg_url") or "https://t.me/solana_trojanbot")
 
-    rows_kb: list[list[dict[str, str]]] = [
-        [{"text": f"👻 Phantom App ({sym})", "url": phantom_url}],
-    ]
+    rows_kb: list[list[dict[str, str]]] = (
+        [[{"text": "⚡ Blink Swap (50bps)", "url": blink_dial_url}, {"text": f"👻 Phantom ({sym})", "url": phantom_url}]]
+        if guard != "BLOCK"
+        else [[{"text": f"👻 Phantom App ({sym})", "url": phantom_url}]]
+    )
+    rows_kb.append([{"text": "🔓 $0.02 Insider & Exit Dossier (0 Gas)", "url": dossier_url}])
     if isinstance(canon, dict) and canon.get("mint"):
         rows_kb.insert(
             0,

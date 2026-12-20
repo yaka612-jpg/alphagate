@@ -117,8 +117,51 @@ _X_RISK_NOTES: dict[str, tuple[str, str, str]] = {
 }
 
 
-def format_x_spotlight_post(rep: dict[str, Any], base_url: str) -> str:
-    """Format a clean trilingual (EN + 繁中 + KR) X post with zero URLs and intact CA <= 276 weighted."""
+def build_radar_monetization_links(mint_or_sym: str, lang: str, base_url: str) -> dict[str, str]:
+    """Build 50 bps Jupiter Safe Swap Blink URL + $0.02 Gasless Deep Dossier URL + Phantom deep link."""
+    base = base_url.rstrip("/")
+    norm = (lang or "en").strip() or "en"
+    q_tok = urllib.parse.quote((mint_or_sym or "").strip())
+    blink_action_url = f"{base}/api/actions/swap?mint={q_tok}&input_token=SOL&input_amount=0.1&lang={norm}"
+    blink_dial_url = f"https://dial.to/?action=solana-action:{urllib.parse.quote(blink_action_url, safe='')}"
+    dossier_unlock_url = f"{base}/{norm}?token={q_tok}&unlock=1"
+    terminal_swap_url = f"{base}/{norm}?token={q_tok}"
+    phantom_deep_url = (
+        f"https://phantom.app/ul/browse/{urllib.parse.quote(terminal_swap_url + '&inapp=1', safe='')}"
+        f"?ref={urllib.parse.quote(base, safe='')}"
+    )
+    return {
+        "blink_action_url": blink_action_url,
+        "blink_dial_url": blink_dial_url,
+        "dossier_unlock_url": dossier_unlock_url,
+        "terminal_swap_url": terminal_swap_url,
+        "phantom_deep_url": phantom_deep_url,
+    }
+
+
+def format_x_radar_links_reply(rep: dict[str, Any], base_url: str) -> str:
+    """Format a 1st-floor X self-reply attaching 50 bps Jupiter Safe Swap Blink + $0.02 Deep Dossier links."""
+    guard = str(rep.get("swap_guard") or "WARN")
+    sym = str(rep.get("symbol") or "TOKEN").strip()
+    mint = str(rep.get("mint") or "").strip()
+    links = build_radar_monetization_links(mint or sym, "en", base_url)
+    if guard == "BLOCK":
+        return (
+            f"🚨 ${sym} flagged HIGH RISK — Safe Buy Blink disabled.\n\n"
+            f"🔓 $0.02 Helius Insider Bundle & Exit Dossier (0 SOL gas):\n"
+            f"{links['dossier_unlock_url']}\n\n"
+            f"NFA / DYOR"
+        )
+    return (
+        f"⚡ 1-Click ${sym} Safe Swap Blink (0.5% Jupiter fee):\n"
+        f"{links['blink_dial_url']}\n\n"
+        f"🔓 $0.02 Helius Insider & Exit Dossier (0 SOL gas):\n"
+        f"{links['dossier_unlock_url']}"
+    )
+
+
+def format_x_spotlight_post(rep: dict[str, Any], base_url: str, include_links: bool = False) -> str:
+    """Format a clean trilingual (EN + 繁中 + KR) X post with optional inline Blink + $0.02 Dossier links."""
     guard = str(rep.get("swap_guard") or "WARN")
     emoji = "🟢" if guard == "ALLOW" else ("⚠️" if guard == "WARN" else "🚨")
     sym = str(rep.get("symbol") or "TOKEN").strip()
@@ -126,7 +169,6 @@ def format_x_spotlight_post(rep: dict[str, Any], base_url: str) -> str:
     score = int(rep.get("safety_score") or 0)
     mint_ok = "✅" if not rep.get("mint_authority") else "⚠️"
     freeze_ok = "✅" if not rep.get("freeze_authority") else "⚠️"
-    whales = float(rep.get("top10_whales_pct") or 0.0)
     slip_pct = float(rep.get("est_exit_slippage_bps") or 0.0) / 100.0
     tvl_s = _fmt_usd(rep.get("tvl_usd", 0.0))
     vol_s = _fmt_usd(rep.get("volume_24h_usd", 0.0))
@@ -134,6 +176,18 @@ def format_x_spotlight_post(rep: dict[str, Any], base_url: str) -> str:
     flags = list(rep.get("risk_flag_keys") or [])
     top_key = flags[0] if (flags and flags[0] in _X_RISK_NOTES) else guard
     en_note, zh_note, ko_note = _X_RISK_NOTES.get(top_key, _X_RISK_NOTES["WARN"])
+
+    if include_links:
+        links = build_radar_monetization_links(mint or sym, "en", base_url)
+        lines = [
+            f"{emoji} ${sym[:12]} · Solana Audit {score}/100 ({guard})",
+            f"TVL {tvl_s} | Vol {vol_s} | Mint {mint_ok} Freeze {freeze_ok} | {en_note}",
+            f"CA: {mint}",
+        ]
+        if guard != "BLOCK":
+            lines.append(f"⚡ Blink Swap (0.5%): {links['blink_dial_url']}")
+        lines.append(f"🔓 $0.02 Dossier: {links['dossier_unlock_url']}")
+        return "\n".join(lines)
 
     def _render(display_sym: str, spaced: bool = True) -> str:
         sep = "\n\n" if spaced else "\n"
@@ -162,7 +216,7 @@ def format_x_spotlight_post(rep: dict[str, Any], base_url: str) -> str:
 
 
 def format_tg_channel_post(rep: dict[str, Any], base_url: str) -> tuple[str, dict[str, Any]]:
-    """Build rich trilingual (EN/繁/KR) Telegram channel alert card with 1-click Buy/Sell & Bot buttons."""
+    """Build rich trilingual (EN/繁/KR) Telegram channel alert card with 50 bps Blink + $0.02 Dossier buttons."""
     guard = str(rep.get("swap_guard") or "WARN")
     emoji = "🟢" if guard == "ALLOW" else ("⚠️" if guard == "WARN" else "🚨")
     sym = str(rep.get("symbol") or "TOKEN").strip()
@@ -195,7 +249,9 @@ def format_tg_channel_post(rep: dict[str, Any], base_url: str) -> tuple[str, dic
     )
 
     base = base_url.rstrip("/")
+    links = build_radar_monetization_links(mint or sym, "en", base)
     term_url = f"{base}/?token={urllib.parse.quote(mint or sym)}"
+    dossier_url = f"{base}/?token={urllib.parse.quote(mint or sym)}&unlock=1"
     phantom_url = (
         f"https://phantom.app/ul/browse/{urllib.parse.quote(term_url + '&inapp=1', safe='')}"
         f"?ref={urllib.parse.quote(base, safe='')}"
@@ -212,9 +268,19 @@ def format_tg_channel_post(rep: dict[str, Any], base_url: str) -> tuple[str, dic
     gmgn_url = str(plinks.get("gmgn_web_url") or f"https://gmgn.ai/sol/token/{mint}")
     trojan_url = str(plinks.get("trojan_tg_url") or "https://t.me/solana_trojanbot")
 
-    kb_rows: list[list[dict[str, str]]] = [
-        [{"text": f"👻 Phantom App 一鍵買賣 ${sym}", "url": phantom_url}],
-    ]
+    kb_rows: list[list[dict[str, str]]] = []
+    if guard != "BLOCK":
+        kb_rows.append(
+            [
+                {"text": "⚡ Safe Swap Blink (50bps)", "url": links["blink_dial_url"]},
+                {"text": f"👻 Phantom (${sym})", "url": phantom_url},
+            ]
+        )
+    else:
+        kb_rows.append([{"text": f"👻 Phantom App 一鍵逃生 (${sym})", "url": phantom_url}])
+
+    kb_rows.append([{"text": "🔓 $0.02 免 Gas 莊家老鼠倉深度報告 (Dossier)", "url": dossier_url}])
+
     if guard != "BLOCK":
         kb_rows.append(
             [
@@ -460,10 +526,18 @@ class SocialAutoPoster:
                 last_err = str(exc)
         return False, last_err
 
-    def _send_tweet_request(self, auth_header: str, text: str) -> tuple[bool, int, dict[str, Any]]:
+    def _send_tweet_request(
+        self,
+        auth_header: str,
+        text: str,
+        reply_to_tweet_id: str | None = None,
+    ) -> tuple[bool, int, dict[str, Any]]:
+        payload: dict[str, Any] = {"text": text}
+        if reply_to_tweet_id:
+            payload["reply"] = {"in_reply_to_tweet_id": str(reply_to_tweet_id)}
         req = urllib.request.Request(
             X_TWEETS_URL,
-            data=json.dumps({"text": text}).encode("utf-8"),
+            data=json.dumps(payload).encode("utf-8"),
             headers={
                 "Authorization": auth_header,
                 "Content-Type": "application/json",
@@ -484,10 +558,10 @@ class SocialAutoPoster:
         except Exception as exc:
             return False, 0, {"error": str(exc)}
 
-    def post_to_x(self, text: str) -> bool:
+    def post_to_x(self, text: str, reply_to_tweet_id: str | None = None) -> bool:
         if self._x_poster_fn is not None:
             ok = bool(self._x_poster_fn(text))
-            self.last_x_info = {"mode": "mock", "ok": ok}
+            self.last_x_info = {"mode": "mock", "ok": ok, "tweet_id": "mock_tweet_123"}
             return ok
         if not self.x_enabled:
             return False
@@ -500,14 +574,16 @@ class SocialAutoPoster:
                 state = self._get_oauth2_state()
             at = str(state.get("access_token") or "").strip()
             if at:
-                ok, code, body = self._send_tweet_request(f"Bearer {at}", text)
+                ok, code, body = self._send_tweet_request(f"Bearer {at}", text, reply_to_tweet_id=reply_to_tweet_id)
                 if not ok and code == 401 and state.get("refresh_token"):
                     ref_ok, _ = self.refresh_oauth2_token()
                     if ref_ok:
                         state = self._get_oauth2_state()
                         at2 = str(state.get("access_token") or "").strip()
                         if at2:
-                            ok, code, body = self._send_tweet_request(f"Bearer {at2}", text)
+                            ok, code, body = self._send_tweet_request(
+                                f"Bearer {at2}", text, reply_to_tweet_id=reply_to_tweet_id
+                            )
                 self.last_x_info = {
                     "mode": "oauth2",
                     "status": code,
@@ -530,7 +606,7 @@ class SocialAutoPoster:
                 s.x_access_token,
                 s.x_access_secret,
             )
-            ok, code, body = self._send_tweet_request(auth_hdr, text)
+            ok, code, body = self._send_tweet_request(auth_hdr, text, reply_to_tweet_id=reply_to_tweet_id)
             self.last_x_info = {
                 "mode": "oauth1",
                 "status": code,
@@ -561,7 +637,10 @@ class SocialAutoPoster:
             mint = str(item.get("mint") or "").strip()
             if not mint:
                 continue
+            sym_key = str(item.get("symbol") or "").strip().upper()
             if self.store.cache_get(f"autoposted:{mint}"):
+                continue
+            if sym_key and self.store.cache_get(f"autoposted_sym:{sym_key}"):
                 continue
             if audited >= 5:
                 break
@@ -572,6 +651,9 @@ class SocialAutoPoster:
                 continue
             # Never publish a coin whose on-chain / holder / market data could not be verified
             if not (cand_rep.get("data_quality") or {}).get("fully_verified"):
+                continue
+            rep_sym_key = str(cand_rep.get("symbol") or "").strip().upper()
+            if rep_sym_key and self.store.cache_get(f"autoposted_sym:{rep_sym_key}"):
                 continue
             vol = float(cand_rep.get("volume_24h_usd") or 0.0)
             flags = set(cand_rep.get("risk_flag_keys") or [])
@@ -587,13 +669,23 @@ class SocialAutoPoster:
         _, chosen, rep = verified_pool[0]
 
         mint = str(chosen["mint"])
-        self.store.cache_set(f"autoposted:{mint}", True, ttl_sec=86400.0)
+        rep_sym = str(rep.get("symbol") or chosen.get("symbol") or "").strip().upper()
+        # 7-day mint dedup + 3-day symbol dedup prevents repeating yesterday's coins on X & TG
+        self.store.cache_set(f"autoposted:{mint}", True, ttl_sec=604800.0)
+        if rep_sym:
+            self.store.cache_set(f"autoposted_sym:{rep_sym}", True, ttl_sec=259200.0)
 
         x_ok = False
+        x_reply_ok = False
         tg_ok = False
-        x_text = format_x_spotlight_post(rep, self.settings.public_base_url)
+        link_mode = str(getattr(self.settings, "x_radar_link_mode", "bio") or "bio").strip().lower()
+        x_text = format_x_spotlight_post(rep, self.settings.public_base_url, include_links=(link_mode == "inline"))
         if self.x_enabled:
             x_ok = self.post_to_x(x_text)
+            if x_ok and link_mode == "reply":
+                parent_tid = str(self.last_x_info.get("tweet_id") or "").strip() or None
+                reply_txt = format_x_radar_links_reply(rep, self.settings.public_base_url)
+                x_reply_ok = self.post_to_x(reply_txt, reply_to_tweet_id=parent_tid)
         if self.tg_channel_enabled and self.public_tg_bot is not None:
             card_text, markup = format_tg_channel_post(rep, base_url=self.settings.public_base_url)
             tg_ok = self.public_tg_bot.send_message(self.settings.public_tg_channel_id, card_text, reply_markup=markup)
@@ -603,6 +695,7 @@ class SocialAutoPoster:
             "symbol": rep["symbol"],
             "mint": mint,
             "x_ok": x_ok,
+            "x_reply_ok": x_reply_ok,
             "x_info": dict(self.last_x_info),
             "tg_ok": tg_ok,
             "x_text": x_text,

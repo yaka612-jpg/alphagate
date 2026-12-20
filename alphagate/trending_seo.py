@@ -39,16 +39,89 @@ def _safe_float(val: Any, default: float = 0.0) -> float:
         return default
 
 
-def _default_fetch_json(url: str) -> dict[str, Any]:
+def _default_fetch_json(url: str) -> Any:
     req = urllib.request.Request(
         url,
         headers={
-            "Accept": "application/json;version=20230302",
-            "User-Agent": "AlphaGate-SEO-Harvester/1.0",
+            "Accept": "application/json",
+            "User-Agent": "Mozilla/5.0 (compatible; AlphaGate/1.0)",
         },
     )
     with urllib.request.urlopen(req, timeout=12, context=_ssl_context()) as resp:
         return json.loads(resp.read().decode("utf-8"))
+
+
+def _harvest_dexscreener_boosts(
+    fetch_fn: Any,
+    discovered: dict[str, dict[str, Any]],
+    errors: list[str],
+) -> None:
+    """Pull real-time DexScreener boosted Solana new coins and enrich with batch pair liquidity/volume."""
+    boost_urls = (
+        "https://api.dexscreener.com/token-boosts/top/v1",
+        "https://api.dexscreener.com/token-boosts/latest/v1",
+    )
+    candidate_mints: list[str] = []
+    seen_mints: set[str] = set()
+    for b_url in boost_urls:
+        try:
+            raw = fetch_fn(b_url)
+        except Exception as exc:
+            errors.append(str(exc))
+            continue
+        if not isinstance(raw, list):
+            continue
+        for item in raw:
+            if not isinstance(item, dict) or str(item.get("chainId") or "").lower() != "solana":
+                continue
+            mint = str(item.get("tokenAddress") or "").strip()
+            if not mint or mint in seen_mints or mint in SKIP_MINTS or not is_valid_solana_address(mint):
+                continue
+            seen_mints.add(mint)
+            candidate_mints.append(mint)
+            if len(candidate_mints) >= 30:
+                break
+        if len(candidate_mints) >= 30:
+            break
+
+    if not candidate_mints:
+        return
+
+    try:
+        pairs = fetch_fn(f"https://api.dexscreener.com/tokens/v1/solana/{','.join(candidate_mints)}")
+    except Exception as exc:
+        errors.append(str(exc))
+        return
+    if not isinstance(pairs, list):
+        return
+
+    for pair in pairs:
+        if not isinstance(pair, dict) or str(pair.get("chainId") or "").lower() != "solana":
+            continue
+        base_tok = pair.get("baseToken") or {}
+        mint = str(base_tok.get("address") or "").strip()
+        if not mint or mint in SKIP_MINTS or not is_valid_solana_address(mint):
+            continue
+        tvl = _safe_float((pair.get("liquidity") or {}).get("usd"))
+        if tvl < 3000.0:
+            continue
+        vol24 = _safe_float((pair.get("volume") or {}).get("h24"))
+        price = _safe_float(pair.get("priceUsd"))
+        raw_sym = str(base_tok.get("symbol") or "").strip()
+        clean_sym = re.sub(r"[^A-Za-z0-9._-]", "", raw_sym)[:18]
+        if not SAFE_SYMBOL_RE.match(clean_sym):
+            clean_sym = mint[:8]
+        name = str(base_tok.get("name") or clean_sym).strip()
+        prev = discovered.get(mint)
+        if prev is None or tvl > prev["tvl_usd"]:
+            discovered[mint] = {
+                "mint": mint,
+                "symbol": clean_sym,
+                "name": name,
+                "price_usd": price,
+                "tvl_usd": round(tvl, 2),
+                "volume_24h_usd": round(vol24, 2),
+            }
 
 
 def harvest_trending_solana_tokens(
@@ -113,6 +186,7 @@ def harvest_trending_solana_tokens(
                     "volume_24h_usd": round(vol24, 2),
                 }
 
+    _harvest_dexscreener_boosts(fetch_fn, discovered, errors)
     upserted = store.upsert_discovered_tokens(list(discovered.values()))
     if hasattr(store, "prune_expired"):
         try:

@@ -1878,6 +1878,8 @@ class AlphaGateTestSuite(unittest.TestCase):
         quiet_mint = KNOWN_TOKENS["BONK"]["mint"]
         self.store.cache_delete(f"autoposted:{quiet_mint}")
         self.store.cache_delete(f"autoposted:{TRAP_MINT}")
+        self.store.cache_delete("autoposted_sym:BONK")
+        self.store.cache_delete("autoposted_sym:RUGX")
         orig_pick = self.engines.pick_spotlight_tokens
         try:
             self.engines.pick_spotlight_tokens = lambda limit=12: [  # type: ignore[assignment]
@@ -1897,6 +1899,138 @@ class AlphaGateTestSuite(unittest.TestCase):
         html_txt = raw_idx.decode("utf-8")
         self.assertIn('id="btn-test-x402-gasless"', html_txt)
         self.assertIn('id="wsol-setup-details" class="hidden"', html_txt)
+
+    def test_36_pipeline_d_blink_multi_action_dossier_links_dexscreener_harvest_and_radar_cron(self) -> None:
+        from alphagate.public_tg_bot import format_tg_report_card
+        from alphagate.social_autopost import (
+            SocialAutoPoster,
+            format_tg_channel_post,
+            format_x_radar_links_reply,
+        )
+        from alphagate.trending_seo import harvest_trending_solana_tokens
+        import scripts.radar_cron as radar_cron
+
+        bonk_mint = KNOWN_TOKENS["BONK"]["mint"]
+
+        # 1. GET /api/actions/swap exposes Solana Actions v2.1.3 SOL & USDC multi-action Blink + $0.02 Dossier note
+        st_bget, hdrs_bget, raw_bget = self._req(f"/api/actions/swap?mint={bonk_mint}&lang=en")
+        self.assertEqual(st_bget, 200)
+        self.assertEqual(hdrs_bget.get("x-action-version"), "2.1.3")
+        blink_meta = json.loads(raw_bget)
+        actions = (blink_meta.get("links") or {}).get("actions") or []
+        self.assertGreaterEqual(len(actions), 4)
+        self.assertTrue(any("input_token=SOL&input_amount=0.1" in a.get("href", "") for a in actions))
+        self.assertIn("unlock=1", blink_meta.get("description", ""))
+
+        # POST /api/actions/swap supports SOL input_amount with 50 bps fee
+        st_bpost, _, raw_bpost = self._req(
+            f"/api/actions/swap?mint={bonk_mint}&input_token=SOL&input_amount=0.25&lang=en",
+            method="POST",
+            body={"account": TEST_PAYER},
+        )
+        self.assertEqual(st_bpost, 200)
+        bpost_data = json.loads(raw_bpost)
+        self.assertEqual(bpost_data["transaction"], "mock_tx_b64")
+        self.assertIn("0.25 SOL -> BONK", bpost_data["message"])
+        self.assertIn("50 bps", bpost_data["message"])
+
+        # 2. TG channel card, TG bot report card, and X 1st-floor reply all include 50 bps Blink + $0.02 Dossier links
+        rep_bonk = self.engines.quick_risk_preview("BONK", lang="en")
+        _, ch_mk = format_tg_channel_post(rep_bonk, self.settings.public_base_url)
+        ch_json = json.dumps(ch_mk)
+        self.assertIn("dial.to/?action=solana-action:", ch_json)
+        self.assertIn("unlock=1", ch_json)
+
+        _, bot_mk = format_tg_report_card(rep_bonk, "zh-TW", self.settings.public_base_url)
+        bot_json = json.dumps(bot_mk)
+        self.assertIn("dial.to/?action=solana-action:", bot_json)
+        self.assertIn("unlock=1", bot_json)
+
+        x_rep = format_x_radar_links_reply(rep_bonk, self.settings.public_base_url)
+        self.assertIn("dial.to/?action=solana-action:", x_rep)
+        self.assertIn("unlock=1", x_rep)
+
+        # 3. SocialAutoPoster reply link mode posts 1st-floor Blink+Dossier reply & blocks repeat symbol
+        x_posts: list[str] = []
+        self.settings.x_radar_link_mode = "reply"
+        poster = SocialAutoPoster(
+            self.settings,
+            self.store,
+            self.engines,
+            x_poster_fn=lambda txt: (x_posts.append(txt) or True),
+        )
+        self.store.cache_delete(f"autoposted:{TRAP_MINT}")
+        self.store.cache_delete("autoposted_sym:RUGX")
+        orig_pick = self.engines.pick_spotlight_tokens
+        try:
+            self.engines.pick_spotlight_tokens = lambda limit=12: [  # type: ignore[assignment]
+                {"mint": TRAP_MINT, "symbol": "RUGX", "name": "Rug Trap", "is_new_pool": True, "volume_24h_usd": 480_000.0}
+            ]
+            r_first = poster.post_next_spotlight()
+            self.assertTrue(r_first["posted"])
+            self.assertTrue(r_first["x_reply_ok"])
+            self.assertEqual(len(x_posts), 2)
+            self.assertIn("unlock=1", x_posts[1])
+
+            # Another mint with same symbol RUGX is blocked by 3-day symbol dedup
+            alt_mint = b58encode(b"\x77" * 32)
+            self.engines.pick_spotlight_tokens = lambda limit=12: [  # type: ignore[assignment]
+                {"mint": alt_mint, "symbol": "RUGX", "name": "Rug Trap Clone", "is_new_pool": True, "volume_24h_usd": 480_000.0}
+            ]
+            r_dup_sym = poster.post_next_spotlight()
+            self.assertFalse(r_dup_sym["posted"])
+        finally:
+            self.engines.pick_spotlight_tokens = orig_pick  # type: ignore[assignment]
+            self.settings.x_radar_link_mode = "bio"
+
+        # 4. DexScreener boosted Solana harvester ingests new boosted pool alongside GeckoTerminal
+        boost_mint = b58encode(b"\x66" * 32)
+        def _mock_harvester_fetch(url: str) -> Any:
+            if "token-boosts" in url:
+                return [{"chainId": "solana", "tokenAddress": boost_mint}]
+            if "tokens/v1/solana/" in url:
+                return [
+                    {
+                        "chainId": "solana",
+                        "baseToken": {"address": boost_mint, "symbol": "HYPER", "name": "Hyper Pump"},
+                        "priceUsd": "0.0042",
+                        "liquidity": {"usd": 64000.0},
+                        "volume": {"h24": 310000.0},
+                    }
+                ]
+            return {"data": [], "included": []}
+
+        h_res = harvest_trending_solana_tokens(self.settings, self.store, fetcher=_mock_harvester_fetch)
+        self.assertGreaterEqual(h_res["harvested"], 1)
+        self.assertTrue(any(it["mint"] == boost_mint for it in self.store.list_discovered_tokens(limit=50)))
+
+        # 5. Standalone scripts/radar_cron.py dry-run calls /api/free/quick-audit and emits Blink + Dossier URLs
+        from unittest.mock import patch
+        import urllib.parse as _up
+
+        def _inmem_get_json(url: str, timeout: float = 12.0) -> Any:
+            p = _up.urlparse(url)
+            rel = p.path + (f"?{p.query}" if p.query else "")
+            st_c, _, raw_c = self._req(rel)
+            if st_c != 200:
+                raise RuntimeError(f"HTTP {st_c}")
+            return json.loads(raw_c)
+
+        with patch.object(radar_cron, "_http_get_json", side_effect=_inmem_get_json):
+            cron_res = radar_cron.run_radar_once(
+                api_base=self.settings.public_base_url,
+                settings=self.settings,
+                store=self.store,
+                token="BONK",
+                lang="en",
+                x_link_mode="reply",
+                dry_run=True,
+            )
+        self.assertTrue(cron_res["ok"])
+        self.assertEqual(cron_res["symbol"], "BONK")
+        self.assertIn("dial.to/?action=solana-action:", cron_res["blink_dial_url"])
+        self.assertIn("unlock=1", cron_res["dossier_unlock_url"])
+        self.assertIn("unlock=1", cron_res["x_reply"])
 
 
 if __name__ == "__main__":

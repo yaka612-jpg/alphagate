@@ -116,6 +116,7 @@ class Settings:
     x_oauth2_refresh_token: str = ""
     social_autopost_interval_sec: int = 7200
     social_autopost_enabled: bool = True
+    x_radar_link_mode: str = "bio"
     helius_api_key: str = ""
 
     @property
@@ -300,5 +301,6 @@ def load_settings(env_file: Path | None = None) -> Settings:
         x_oauth2_refresh_token=_env_str(dotenv, "X_OAUTH2_REFRESH_TOKEN", ""),
         social_autopost_interval_sec=max(1800, _env_int(dotenv, "SOCIAL_AUTOPOST_INTERVAL_SEC", 7200)),
         social_autopost_enabled=_env_str(dotenv, "ENABLE_SOCIAL_AUTOPOST", "true").lower() not in ("0", "false", "no", "off"),
+        x_radar_link_mode=_env_str(dotenv, "X_RADAR_LINK_MODE", "bio").lower() or "bio",
         helius_api_key=_env_str(dotenv, "HELIUS_API_KEY", ""),
     )
