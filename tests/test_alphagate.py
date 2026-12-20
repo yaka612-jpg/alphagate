@@ -2142,6 +2142,55 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertIn("每日鏈上帳房", tg_msgs[-1])
         self.assertIn("+3", tg_msgs[-1])
 
+    def test_38_owner_quiet_mode_expanded_bot_filter_and_autopost_timestamp(self) -> None:
+        from alphagate.notifier import OwnerTelegramNotifier
+        from alphagate.social_autopost import SocialAutoPoster
+
+        sent: list[str] = []
+        self.settings.owner_quiet_mode = True
+        try:
+            notifier = OwnerTelegramNotifier(self.settings, sender_fn=lambda m: (sent.append(m) or True))
+
+            # 1. Expanded bot & Apple IP filters block crawlers/preview bots
+            self.assertTrue(notifier._is_ignored_actor("17.166.22.237", "Mozilla/5.0"))
+            self.assertTrue(notifier._is_ignored_actor("203.0.113.5", "Twitterbot/1.0"))
+            self.assertTrue(notifier._is_ignored_actor("203.0.113.5", "SeznamBot/3.2"))
+            self.assertTrue(notifier._is_ignored_actor("203.0.113.5", "TelegramBot (like TwitterBot)"))
+
+            # 2. Quiet mode suppresses noisy page views, x402 probes & anonymous swap quotes
+            notifier.notify_visitor_scan("BONK", "ALLOW", 95, "zh-TW", "203.0.113.9", "Mozilla/5.0 Chrome/120")
+            notifier.notify_x402_quote_probe("/api/pro/clmm-range", 0.01, "en", "203.0.113.9", "python-httpx")
+            notifier.notify_swap_intent("BONK", 50.0, 0.25, "en", "203.0.113.9", has_wallet=False)
+            self.assertEqual(len(sent), 0)
+
+            # 3. High-signal revenue, checkout, and wallet-connected swap alerts still fire
+            notifier.notify_revenue("x402_facilitator", 0.02, TEST_PAYER, "/api/pro/dossier", "en")
+            notifier.notify_checkout_intent("credit_pack", 10.0, "zh-TW", "203.0.113.9", "Mozilla/5.0 Chrome/120")
+            notifier.notify_swap_intent("BONK", 50.0, 0.25, "en", "203.0.113.9", has_wallet=True)
+            self.assertEqual(len(sent), 3)
+            self.assertIn("真錢入帳", sent[0])
+            self.assertIn("付費意圖", sent[1])
+            self.assertIn("Swap 報價", sent[2])
+
+            # 4. Autopost persists last_autopost_ts for restart cooldown protection
+            poster = SocialAutoPoster(self.settings, self.store, self.engines, x_poster_fn=lambda t: True)
+            self.store.cache_delete(f"autoposted:{TRAP_MINT}")
+            self.store.cache_delete("autoposted_sym:RUGX")
+            orig_pick = self.engines.pick_spotlight_tokens
+            try:
+                self.engines.pick_spotlight_tokens = lambda limit=12: [  # type: ignore[assignment]
+                    {"mint": TRAP_MINT, "symbol": "RUGX", "name": "Rug Trap", "is_new_pool": True, "volume_24h_usd": 480_000.0}
+                ]
+                res = poster.post_next_spotlight()
+            finally:
+                self.engines.pick_spotlight_tokens = orig_pick  # type: ignore[assignment]
+            self.assertTrue(res["posted"])
+            st_ts = self.store.kv_get("last_autopost_ts")
+            self.assertIsInstance(st_ts, dict)
+            self.assertGreater(float(st_ts.get("ts") or 0.0), 0.0)
+        finally:
+            self.settings.owner_quiet_mode = False
+
 
 if __name__ == "__main__":
     unittest.main()

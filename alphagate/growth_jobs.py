@@ -178,8 +178,8 @@ def run_x_sniper_job(
     notifier: OwnerTelegramNotifier,
     api_base: str | None = None,
     http_get_fn: Callable[[str], Any] | None = None,
-    max_daily: int = 8,
-    min_volume_usd: float = 15_000.0,
+    max_daily: int = 4,
+    min_volume_usd: float = 50_000.0,
     force: bool = False,
 ) -> dict[str, Any]:
     """Scan DexScreener Boosts for active Solana X status tweets and push 1-tap pre-filled reply alert to owner TG."""

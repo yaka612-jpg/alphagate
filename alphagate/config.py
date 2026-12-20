@@ -101,6 +101,7 @@ class Settings:
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
     telegram_topic_map: dict[str, int] = field(default_factory=dict)
+    owner_quiet_mode: bool = False
 
     public_tg_bot_token: str = ""
     public_tg_webhook_secret: str = ""
@@ -288,6 +289,7 @@ def load_settings(env_file: Path | None = None) -> Settings:
         telegram_bot_token=_env_str(dotenv, "TELEGRAM_BOT_TOKEN", ""),
         telegram_chat_id=_env_str(dotenv, "TELEGRAM_CHAT_ID", ""),
         telegram_topic_map=topic_map,
+        owner_quiet_mode=_env_str(dotenv, "OWNER_QUIET_MODE", "true").lower() not in ("0", "false", "no", "off"),
         public_tg_bot_token=_env_str(dotenv, "PUBLIC_TG_BOT_TOKEN", ""),
         public_tg_webhook_secret=_env_str(dotenv, "PUBLIC_TG_WEBHOOK_SECRET", ""),
         public_tg_channel_id=_env_str(dotenv, "PUBLIC_TG_CHANNEL_ID", ""),

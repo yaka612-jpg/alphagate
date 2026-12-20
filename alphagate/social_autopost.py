@@ -690,6 +690,9 @@ class SocialAutoPoster:
             card_text, markup = format_tg_channel_post(rep, base_url=self.settings.public_base_url)
             tg_ok = self.public_tg_bot.send_message(self.settings.public_tg_channel_id, card_text, reply_markup=markup)
 
+        if x_ok or tg_ok:
+            self.store.kv_set("last_autopost_ts", {"ts": time.time(), "symbol": rep["symbol"]})
+
         return {
             "posted": bool(x_ok or tg_ok),
             "symbol": rep["symbol"],
@@ -708,12 +711,25 @@ def start_social_autoposter(poster: SocialAutoPoster, interval_sec: int = 7200) 
 
     def _loop() -> None:
         time.sleep(25.0)
+        try:
+            last_state = poster.store.kv_get("last_autopost_ts") or {}
+            last_ts = float(last_state.get("ts") or 0.0) if isinstance(last_state, dict) else 0.0
+            elapsed = time.time() - last_ts
+            if last_ts > 0.0 and elapsed < (sleep_sec * 0.85):
+                wait_rem = max(30.0, float(sleep_sec) - elapsed)
+                print(
+                    f"[autopost] restart cooldown active ({int(elapsed)}s since last post); waiting {int(wait_rem)}s",
+                    flush=True,
+                )
+                time.sleep(wait_rem)
+        except Exception:
+            pass
         while True:
             try:
                 res = poster.post_next_spotlight()
                 print(
                     f"[autopost] posted={res.get('posted')} symbol={res.get('symbol')} "
-                    f"x_ok={res.get('x_ok')} tg_ok={res.get('tg_ok')} reason={res.get('reason', '')}",
+                    f"x_ok={res.get('x_ok')} x_reply_ok={res.get('x_reply_ok')} tg_ok={res.get('tg_ok')} reason={res.get('reason', '')}",
                     flush=True,
                 )
             except Exception as exc:

@@ -18,6 +18,20 @@ _IGNORED_IPS = {"", "127.0.0.1", "::1", "localhost", "70.34.214.8", "unknown"}
 _BOT_UA_TOKENS = (
     "googlebot",
     "bingbot",
+    "bingpreview",
+    "adidxbot",
+    "applebot",
+    "twitterbot",
+    "telegrambot",
+    "discordbot",
+    "slackbot",
+    "whatsapp",
+    "facebookexternalhit",
+    "meta-externalagent",
+    "seznambot",
+    "yeti",
+    "naver",
+    "indexnow",
     "ahrefsbot",
     "semrushbot",
     "yandex",
@@ -29,6 +43,9 @@ _BOT_UA_TOKENS = (
     "duckduckbot",
     "mj12bot",
     "dotbot",
+    "headlesschrome",
+    "crawler",
+    "spider",
 )
 
 
@@ -92,7 +109,9 @@ class OwnerTelegramNotifier:
 
     def _is_ignored_actor(self, client_ip: str, user_agent: str) -> bool:
         ip = (client_ip or "").strip()
-        if ip in _IGNORED_IPS:
+        if ip.startswith("tg:"):
+            return False
+        if ip in _IGNORED_IPS or ip.startswith("17."):
             return True
         low_ua = (user_agent or "").lower()
         return any(tok in low_ua for tok in _BOT_UA_TOKENS)
@@ -228,7 +247,7 @@ class OwnerTelegramNotifier:
         client_ip: str,
         user_agent: str,
     ) -> None:
-        if not self.enabled or self._is_ignored_actor(client_ip, user_agent):
+        if not self.enabled or self.settings.owner_quiet_mode or self._is_ignored_actor(client_ip, user_agent):
             return
         if not self._check_cooldown(f"x402_probe:{client_ip}:{endpoint_label}", 3600.0, is_free_tier=True):
             return
@@ -271,6 +290,8 @@ class OwnerTelegramNotifier:
         has_wallet: bool = False,
     ) -> None:
         if not self.enabled or self._is_ignored_actor(client_ip, ""):
+            return
+        if self.settings.owner_quiet_mode and not has_wallet:
             return
         if not self._check_cooldown(f"swap:{client_ip}:{symbol}", 120.0, is_free_tier=False):
             return
@@ -323,6 +344,8 @@ class OwnerTelegramNotifier:
     ) -> None:
         if not self.enabled or self._is_ignored_actor(client_ip, user_agent):
             return
+        if not paid and self.settings.owner_quiet_mode:
+            return
         if not paid and not self._check_cooldown(f"mcp:{client_ip}:{tool_name}", 600.0, is_free_tier=True):
             return
         tag = "付費" if paid else "免費"
@@ -343,7 +366,7 @@ class OwnerTelegramNotifier:
         via: str = "Web",
         is_auto: bool = False,
     ) -> None:
-        if not self.enabled or self._is_ignored_actor(client_ip, user_agent):
+        if not self.enabled or self.settings.owner_quiet_mode or self._is_ignored_actor(client_ip, user_agent):
             return
         cd_key = f"scan:{client_ip}:auto_home" if is_auto else f"scan:{client_ip}:{token.upper()}"
         cd_sec = 1800.0 if is_auto else 120.0
