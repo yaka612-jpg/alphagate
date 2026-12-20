@@ -2032,6 +2032,116 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertIn("unlock=1", cron_res["dossier_unlock_url"])
         self.assertIn("unlock=1", cron_res["x_reply"])
 
+    def test_37_automated_growth_jobs_indexnow_x_sniper_and_daily_digest(self) -> None:
+        import urllib.parse as _up
+        from alphagate.growth_jobs import (
+            get_indexnow_key,
+            run_daily_digest_job,
+            run_x_sniper_job,
+            submit_indexnow_batch,
+        )
+        from alphagate.notifier import OwnerTelegramNotifier
+
+        # 1. IndexNow verification key file route & batch submission + dedup
+        idx_key = get_indexnow_key(self.settings)
+        self.assertEqual(len(idx_key), 32)
+        st_k, _, raw_k = self._req(f"/{idx_key}.txt")
+        self.assertEqual(st_k, 200)
+        self.assertEqual(raw_k.decode("ascii"), idx_key)
+
+        posted_batches: list[dict[str, Any]] = []
+        idx_res1 = submit_indexnow_batch(
+            self.settings,
+            self.store,
+            symbols=["BONK", "WIF"],
+            poster_fn=lambda url, payload: (posted_batches.append(payload) or 202),
+        )
+        self.assertTrue(idx_res1["ok"])
+        self.assertEqual(idx_res1["submitted_symbols"], 2)
+        self.assertGreaterEqual(len(posted_batches[0]["urlList"]), 8)
+
+        # Second call deduplicates already-submitted symbols
+        idx_res2 = submit_indexnow_batch(
+            self.settings,
+            self.store,
+            symbols=["BONK", "WIF"],
+            poster_fn=lambda url, payload: 202,
+        )
+        self.assertEqual(idx_res2["submitted_symbols"], 0)
+
+        # 2. Job 2: DexScreener Boosted X 1-Tap Pre-Filled Reply Sniper
+        tg_msgs: list[str] = []
+        notifier = OwnerTelegramNotifier(self.settings, sender_fn=lambda m: (tg_msgs.append(m) or True))
+
+        def _mock_sniper_get(url: str) -> Any:
+            if "token-boosts/latest" in url:
+                return [
+                    {
+                        "chainId": "solana",
+                        "tokenAddress": TRAP_MINT,
+                        "links": [{"type": "twitter", "url": "https://x.com/hotdev/status/2134450304100041093"}],
+                    }
+                ]
+            if "token-boosts/top" in url:
+                return []
+            p = _up.urlparse(url)
+            rel = p.path + (f"?{p.query}" if p.query else "")
+            st_q, _, raw_q = self._req(rel)
+            if st_q != 200:
+                raise RuntimeError(f"HTTP {st_q}")
+            return json.loads(raw_q)
+
+        sn1 = run_x_sniper_job(
+            self.settings,
+            self.store,
+            notifier,
+            api_base=self.settings.public_base_url,
+            http_get_fn=_mock_sniper_get,
+        )
+        self.assertTrue(sn1["ok"])
+        self.assertTrue(sn1["sent"])
+        self.assertEqual(sn1["symbol"], "RUGX")
+        self.assertIn("https://x.com/intent/tweet?in_reply_to=2134450304100041093&text=", sn1["intent_url"])
+        self.assertIn("2 秒狙擊雷達", tg_msgs[-1])
+        self.assertIsNotNone(notifier.last_reply_markup)
+        btn_url = notifier.last_reply_markup["inline_keyboard"][0][0]["url"]
+        decoded_reply = _up.unquote(btn_url.split("&text=", 1)[1])
+        self.assertIn(TRAP_MINT, decoded_reply)
+        self.assertNotIn("http", decoded_reply)  # Zero URLs inside pre-filled X reply to prevent X spam folding
+
+        # Repeat run deduplicates already-alerted mint/tweet
+        sn2 = run_x_sniper_job(
+            self.settings,
+            self.store,
+            notifier,
+            api_base=self.settings.public_base_url,
+            http_get_fn=_mock_sniper_get,
+        )
+        self.assertFalse(sn2["sent"])
+
+        # 3. Job 3: Nightly On-Chain Treasury & Traffic Digest with delta calculation
+        self.store.kv_set("daily_digest_last", {"usdc": 42499.90, "wsol": 0.0, "sol": 0.0, "tg_members": 2, "ts": time.time() - 86400})
+        self.store.claim_payment_signature(
+            signature="5SigTest11111111111111111111111111111111111111111111111111111111",
+            kind="x402_facilitator",
+            payer=TEST_PAYER,
+            amount_usdc=0.10,
+            endpoint="/api/pro/clmm-range",
+            lang="en",
+        )
+        dig = run_daily_digest_job(
+            self.settings,
+            self.store,
+            self.rpc,
+            notifier,
+            tg_member_fetcher=lambda: 5,
+        )
+        self.assertTrue(dig["ok"])
+        self.assertTrue(dig["sent"])
+        self.assertAlmostEqual(dig["delta_usdc"], 0.10, places=2)
+        self.assertIn("每日鏈上帳房", tg_msgs[-1])
+        self.assertIn("+3", tg_msgs[-1])
+
 
 if __name__ == "__main__":
     unittest.main()

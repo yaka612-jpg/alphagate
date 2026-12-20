@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""CLI Entrypoint for AlphaGate 24/7 Automated Growth & Treasury Cron Jobs.
+
+Usage:
+  python3 scripts/run_jobs.py indexnow
+  python3 scripts/run_jobs.py sniper --api-base http://127.0.0.1:8795
+  python3 scripts/run_jobs.py digest
+  python3 scripts/run_jobs.py all --api-base http://127.0.0.1:8795 --json
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from alphagate.config import load_settings
+from alphagate.growth_jobs import run_daily_digest_job, run_x_sniper_job, submit_indexnow_batch
+from alphagate.notifier import OwnerTelegramNotifier
+from alphagate.solana_pay import SolanaRPCClient
+from alphagate.store import AlphaGateStore
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run AlphaGate automated growth & treasury jobs")
+    parser.add_argument("job", choices=["indexnow", "sniper", "digest", "all"], help="Which job to execute")
+    parser.add_argument("--api-base", default="", help="Local/public AlphaGate HTTP base URL for quick-audit")
+    parser.add_argument("--force", action="store_true", help="Ignore daily cap / dedup on sniper job")
+    parser.add_argument("--json", action="store_true", help="Print JSON output")
+    args = parser.parse_args(argv)
+
+    cfg = load_settings()
+    store = AlphaGateStore(cfg.database_path)
+    rpc = SolanaRPCClient(cfg.solana_rpc_url)
+    notifier = OwnerTelegramNotifier(cfg)
+
+    out: dict[str, Any] = {}
+    if args.job in ("indexnow", "all"):
+        out["indexnow"] = submit_indexnow_batch(cfg, store)
+    if args.job in ("sniper", "all"):
+        out["sniper"] = run_x_sniper_job(
+            cfg,
+            store,
+            notifier,
+            api_base=args.api_base or None,
+            force=args.force,
+        )
+    if args.job in ("digest", "all"):
+        out["digest"] = run_daily_digest_job(cfg, store, rpc, notifier)
+
+    if args.json:
+        print(json.dumps(out, ensure_ascii=False, indent=2), flush=True)
+    else:
+        for name, res in out.items():
+            print(f"[job:{name}] {json.dumps(res, ensure_ascii=False)}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

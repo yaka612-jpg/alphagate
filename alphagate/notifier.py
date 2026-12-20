@@ -76,6 +76,7 @@ class OwnerTelegramNotifier:
         self._unique_ips: dict[str, set[str]] = {}
         self._hour_bucket: int = 0
         self._free_alerts_this_hour: int = 0
+        self.last_reply_markup: dict[str, Any] | None = None
         self._queue: queue.Queue[str] | None = None
 
         if self._sender_fn is None and self.enabled:
@@ -123,7 +124,8 @@ class OwnerTelegramNotifier:
             self._unique_ips[day].add(client_ip)
             return len(self._unique_ips[day])
 
-    def send_direct(self, text: str) -> bool:
+    def send_direct(self, text: str, reply_markup: dict[str, Any] | None = None) -> bool:
+        self.last_reply_markup = reply_markup
         if self._sender_fn is not None:
             try:
                 return bool(self._sender_fn(text))
@@ -132,13 +134,14 @@ class OwnerTelegramNotifier:
         if not self.settings.telegram_bot_token or not self.settings.telegram_chat_id:
             return False
         url = f"https://api.telegram.org/bot{self.settings.telegram_bot_token}/sendMessage"
-        payload = json.dumps(
-            {
-                "chat_id": self.settings.telegram_chat_id,
-                "text": text,
-                "disable_web_page_preview": True,
-            }
-        ).encode("utf-8")
+        body_obj: dict[str, Any] = {
+            "chat_id": self.settings.telegram_chat_id,
+            "text": text,
+            "disable_web_page_preview": True,
+        }
+        if reply_markup:
+            body_obj["reply_markup"] = reply_markup
+        payload = json.dumps(body_obj).encode("utf-8")
         req = urllib.request.Request(
             url,
             data=payload,

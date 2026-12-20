@@ -193,6 +193,13 @@ def harvest_trending_solana_tokens(
             store.prune_expired()
         except Exception:
             pass
+    if fetcher is None and settings.public_base_url.startswith("https://"):
+        try:
+            from .growth_jobs import submit_indexnow_batch
+
+            submit_indexnow_batch(settings, store)
+        except Exception:
+            pass
     total_stored = len(store.list_discovered_tokens(limit=350))
     return {
         "harvested": upserted,

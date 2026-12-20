@@ -16,6 +16,7 @@ from typing import Any
 from .broadcaster import render_multilang_alert_pack
 from .config import BASE_DIR, SOL_MINT, Settings
 from .engines import KNOWN_TOKENS, AlphaGateEngines
+from .growth_jobs import get_indexnow_key
 from .i18n import SUPPORTED_LANGS, UI_STRINGS, get_ui_strings, resolve_lang
 from .mcp_server import MCP_TOOLS, authorize_paid_access, handle_mcp_jsonrpc
 from .notifier import OwnerTelegramNotifier
@@ -242,6 +243,11 @@ def make_handler(app: AlphaGateApp):
             if path == "/robots.txt":
                 txt = f"User-agent: *\nAllow: /\nSitemap: {app.settings.public_base_url}/sitemap.xml\n"
                 self._send_bytes(200, txt.encode("utf-8"), "text/plain; charset=utf-8")
+                return
+
+            idx_key = get_indexnow_key(app.settings)
+            if path == f"/{idx_key}.txt":
+                self._send_bytes(200, idx_key.encode("ascii"), "text/plain; charset=utf-8")
                 return
 
             if path == "/callback":
