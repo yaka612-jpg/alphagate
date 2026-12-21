@@ -693,7 +693,16 @@ def make_handler(app: AlphaGateApp):
             # FREE Lead Funnel Endpoints
             if path == "/api/free/quick-audit":
                 is_head = getattr(self, "_suppress_body", False)
-                if is_head:
+                is_auto = (qs.get("auto") or ["0"])[0] == "1"
+                raw_ua = self.headers.get("User-Agent", "")
+                is_internal_cron = (
+                    is_auto
+                    and not self.headers.get("X-Forwarded-For")
+                    and not self.headers.get("X-Real-IP")
+                    and self._client_ip() in ("127.0.0.1", "::1")
+                    and "AlphaGate" in raw_ua
+                )
+                if is_head or is_internal_cron:
                     allowed, remaining = True, app.settings.free_daily_limit_per_ip
                 else:
                     allowed, remaining = app.store.check_free_quota(self._client_ip(), app.settings.free_daily_limit_per_ip)
@@ -707,7 +716,6 @@ def make_handler(app: AlphaGateApp):
                         },
                     )
                     return
-                is_auto = (qs.get("auto") or ["0"])[0] == "1"
                 raw_tok = (qs.get("token") or [""])[0].strip()
                 if not raw_tok:
                     spot = app.engines.pick_spotlight_tokens(limit=1)

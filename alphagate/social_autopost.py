@@ -649,6 +649,91 @@ class SocialAutoPoster:
             return ok
         return False
 
+    def _delete_tweet_request(
+        self,
+        auth_header: str,
+        tweet_id: str,
+    ) -> tuple[bool, int, dict[str, Any]]:
+        url = f"{X_TWEETS_URL}/{str(tweet_id).strip()}"
+        req = urllib.request.Request(
+            url,
+            headers={
+                "Authorization": auth_header,
+                "User-Agent": "AlphaGate/1.0",
+            },
+            method="DELETE",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10, context=self._ctx) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+                deleted = bool((body.get("data") or {}).get("deleted", True)) if isinstance(body, dict) else True
+                return deleted, resp.status, body
+        except urllib.error.HTTPError as exc:
+            try:
+                err_txt = exc.read().decode("utf-8", errors="ignore")[:240]
+            except Exception:
+                err_txt = str(exc)
+            return False, exc.code, {"error": err_txt}
+        except Exception as exc:
+            return False, 0, {"error": str(exc)}
+
+    def delete_from_x(self, tweet_id: str) -> bool:
+        tid = str(tweet_id or "").strip()
+        if not tid or not self.x_enabled:
+            return False
+        if self._x_poster_fn is not None:
+            self.last_x_info = {"mode": "mock", "ok": True, "deleted_id": tid}
+            return True
+
+        # Mode A: OAuth 2.0 User Context Bearer + Auto-Refresh
+        if self._has_oauth2:
+            state = self._get_oauth2_state()
+            if state.get("refresh_token") and time.time() >= float(state.get("expires_at") or 0.0):
+                self.refresh_oauth2_token()
+                state = self._get_oauth2_state()
+            at = str(state.get("access_token") or "").strip()
+            if at:
+                ok, code, body = self._delete_tweet_request(f"Bearer {at}", tid)
+                if not ok and code == 401 and state.get("refresh_token"):
+                    ref_ok, _ = self.refresh_oauth2_token()
+                    if ref_ok:
+                        state = self._get_oauth2_state()
+                        at2 = str(state.get("access_token") or "").strip()
+                        if at2:
+                            ok, code, body = self._delete_tweet_request(f"Bearer {at2}", tid)
+                self.last_x_info = {
+                    "mode": "oauth2",
+                    "status": code,
+                    "deleted_id": tid if ok else None,
+                    "error": body.get("error") if not ok else None,
+                }
+                if ok:
+                    return True
+                if not self._has_oauth1:
+                    return False
+
+        # Mode B: OAuth 1.0a fallback
+        if self._has_oauth1:
+            s = self.settings
+            url = f"{X_TWEETS_URL}/{tid}"
+            auth_hdr = build_oauth1_auth_header(
+                "DELETE",
+                url,
+                s.x_api_key,
+                s.x_api_secret,
+                s.x_access_token,
+                s.x_access_secret,
+            )
+            ok, code, body = self._delete_tweet_request(auth_hdr, tid)
+            self.last_x_info = {
+                "mode": "oauth1",
+                "status": code,
+                "deleted_id": tid if ok else None,
+                "error": body.get("error") if not ok else None,
+            }
+            return ok
+        return False
+
     def post_next_spotlight(self) -> dict[str, Any]:
         if not self.enabled:
             return {"posted": False, "reason": "disabled"}

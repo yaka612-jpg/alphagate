@@ -2331,6 +2331,90 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertTrue(sn["sent"])
         self.assertEqual(sn["mint"], TRAP_MINT)
 
+    def test_41_message_edit_x_delete_and_internal_cron_quota(self) -> None:
+        from alphagate.growth_jobs import build_x_sniper_tg_alert
+        from alphagate.notifier import OwnerTelegramNotifier
+        from alphagate.public_tg_bot import PublicTelegramCheckBot
+        from alphagate.social_autopost import SocialAutoPoster
+
+        # 1. build_x_sniper_tg_alert uses accurate forensic label over generic liquidity note
+        rep = {
+            "mint": TRAP_MINT,
+            "symbol": "DOGEMAS",
+            "safety_score": 26,
+            "swap_guard": "BLOCK",
+            "tvl_usd": 4800.0,
+            "volume_24h_usd": 262000.0,
+            "est_exit_slippage_bps": 4500,
+            "top10_whales_pct": 22.0,
+            "mint_authority": None,
+            "freeze_authority": None,
+            "risk_flag_keys": ["thin_pool_liquidity", "wash_volume_anomaly", "burner_cluster_suspected"],
+        }
+        tg_msg, markup, intent_url = build_x_sniper_tg_alert(
+            rep,
+            handle="PumpFun711",
+            tweet_id="2134481064898789874",
+            tweet_url="https://x.com/PumpFun711/status/2134481064898789874",
+            public_base=self.settings.public_base_url,
+            header_prefix="🔄 [已修正重發 · X 爆款新幣 2 秒狙擊雷達]",
+        )
+        self.assertIn("疑似分倉老鼠倉", tg_msg)
+        self.assertNotIn("極低成交死池", tg_msg)
+        self.assertIn("in_reply_to=2134481064898789874", intent_url)
+        self.assertEqual(markup["inline_keyboard"][0][0]["url"], intent_url)
+
+        # 2. edit_message, edit_direct, and delete_from_x hooks work cleanly
+        edited_tg: list[tuple[Any, str]] = []
+        bot = PublicTelegramCheckBot(
+            self.settings,
+            self.engines,
+            sender_fn=lambda cid, txt, mk: (edited_tg.append((cid, txt)) or True),
+        )
+        self.assertTrue(bot.edit_message("@AlphaGateAlerts", 80, "updated card"))
+        self.assertEqual(edited_tg, [("@AlphaGateAlerts", "updated card")])
+
+        owner_edits: list[str] = []
+        notifier = OwnerTelegramNotifier(self.settings, sender_fn=lambda t: (owner_edits.append(t) or True))
+        self.assertTrue(notifier.edit_direct(123, "edited owner msg"))
+        self.assertEqual(owner_edits, ["edited owner msg"])
+
+        poster = SocialAutoPoster(self.settings, self.store, self.engines, x_poster_fn=lambda _: True)
+        self.assertTrue(poster.delete_from_x("2134802853114118546"))
+        self.assertEqual(poster.last_x_info.get("deleted_id"), "2134802853114118546")
+
+        # 3. Internal loopback cron (auto=1 + AlphaGate UA, no X-Forwarded-For) bypasses 429 quota
+        for _ in range(4):
+            st_ok, _, _ = self._req("/api/free/quick-audit?token=BONK")
+            self.assertEqual(st_ok, 200)
+        st_429, _, _ = self._req("/api/free/quick-audit?token=BONK")
+        self.assertEqual(st_429, 429)
+
+        st_cron, _, _ = self._req(
+            "/api/free/quick-audit?token=BONK&auto=1",
+            headers={"User-Agent": "Mozilla/5.0 (compatible; AlphaGate/1.0)"},
+        )
+        self.assertEqual(st_cron, 200)
+
+        # Spoofing AlphaGate UA behind X-Forwarded-For must still respect free_daily_limit_per_ip
+        for _ in range(4):
+            st_ext, _, _ = self._req(
+                "/api/free/quick-audit?token=BONK&auto=1",
+                headers={
+                    "X-Forwarded-For": "203.0.113.9",
+                    "User-Agent": "Mozilla/5.0 (compatible; AlphaGate/1.0)",
+                },
+            )
+            self.assertEqual(st_ext, 200)
+        st_ext_429, _, _ = self._req(
+            "/api/free/quick-audit?token=BONK&auto=1",
+            headers={
+                "X-Forwarded-For": "203.0.113.9",
+                "User-Agent": "Mozilla/5.0 (compatible; AlphaGate/1.0)",
+            },
+        )
+        self.assertEqual(st_ext_429, 429)
+
 
 if __name__ == "__main__":
     unittest.main()

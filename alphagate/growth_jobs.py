@@ -172,6 +172,53 @@ def format_x_sniper_reply_card(rep: dict[str, Any]) -> str:
     )
 
 
+def build_x_sniper_tg_alert(
+    rep: dict[str, Any],
+    handle: str,
+    tweet_id: str,
+    tweet_url: str,
+    public_base: str,
+    header_prefix: str = "🎯 [X 爆款新幣 2 秒狙擊雷達]",
+) -> tuple[str, dict[str, Any], str]:
+    """Build owner Telegram sniper card + inline keyboard + pre-filled X Web Intent URL."""
+    mint = str(rep.get("mint") or "").strip()
+    sym = str(rep.get("symbol") or "TOKEN").strip()
+    score = int(rep.get("safety_score") or 0)
+    guard = str(rep.get("swap_guard") or "WARN")
+    vol_s = _fmt_usd(rep.get("volume_24h_usd", 0.0))
+    tvl_s = _fmt_usd(rep.get("tvl_usd", 0.0))
+
+    reply_card = format_x_sniper_reply_card(rep)
+    intent_url = (
+        f"https://x.com/intent/tweet?in_reply_to={tweet_id}"
+        f"&text={urllib.parse.quote(reply_card, safe='')}"
+    )
+    report_url = f"{public_base.rstrip('/')}/zh-TW?token={urllib.parse.quote(mint)}&unlock=1"
+
+    flags = list(rep.get("risk_flag_keys") or [])
+    top_key = pick_headline_flag(flags, guard)
+    _, zh_note, _ = _X_RISK_NOTES.get(top_key, _X_RISK_NOTES["WARN"])
+
+    tg_msg = (
+        f"{header_prefix} ${sym} ({score}/100 · {guard})\n"
+        f"新幣剛買 DexScreener Boost 並附有宣傳推文 (@{handle})\n"
+        f"• 池深 TVL: {tvl_s} · 24h 成交: {vol_s}\n"
+        f"• 鏈上診斷: {zh_note}\n"
+        f"• CA: {mint}\n\n"
+        f"👇 撳下面第一粒掣會自動打開 X 並填好整張防伏卡（零外鏈免摺疊、$0 API 費），直接按 Reply 即吸精準散戶："
+    )
+    markup = {
+        "inline_keyboard": [
+            [{"text": "𝕏 一鍵彈開預填回覆 (2秒發送)", "url": intent_url}],
+            [
+                {"text": f"🔎 原推文 (@{handle})", "url": tweet_url},
+                {"text": "🛡 AlphaGate 報告", "url": report_url},
+            ],
+        ]
+    }
+    return tg_msg, markup, intent_url
+
+
 def run_x_sniper_job(
     settings: Settings,
     store: AlphaGateStore,
@@ -271,42 +318,33 @@ def run_x_sniper_job(
     sym = str(best_rep.get("symbol") or "TOKEN")
     score = int(best_rep.get("safety_score") or 0)
     guard = str(best_rep.get("swap_guard") or "WARN")
-    vol_s = _fmt_usd(best_rep.get("volume_24h_usd", 0.0))
-    tvl_s = _fmt_usd(best_rep.get("tvl_usd", 0.0))
 
-    reply_card = format_x_sniper_reply_card(best_rep)
-    intent_url = (
-        f"https://x.com/intent/tweet?in_reply_to={best_tgt['tweet_id']}"
-        f"&text={urllib.parse.quote(reply_card, safe='')}"
+    tg_msg, markup, intent_url = build_x_sniper_tg_alert(
+        best_rep,
+        handle=best_tgt["handle"],
+        tweet_id=best_tgt["tweet_id"],
+        tweet_url=best_tgt["tweet_url"],
+        public_base=public_base,
     )
-    report_url = f"{public_base}/zh-TW?token={urllib.parse.quote(mint)}&unlock=1"
-
-    flags = list(best_rep.get("risk_flag_keys") or [])
-    top_key = pick_headline_flag(flags, guard)
-    _, zh_note, _ = _X_RISK_NOTES.get(top_key, _X_RISK_NOTES["WARN"])
-
-    tg_msg = (
-        f"🎯 [X 爆款新幣 2 秒狙擊雷達] ${sym} ({score}/100 · {guard})\n"
-        f"新幣剛買 DexScreener Boost 並附有宣傳推文 (@{best_tgt['handle']})\n"
-        f"• 池深 TVL: {tvl_s} · 24h 成交: {vol_s}\n"
-        f"• 鏈上診斷: {zh_note}\n"
-        f"• CA: {mint}\n\n"
-        f"👇 撳下面第一粒掣會自動打開 X 並填好整張防伏卡（零外鏈免摺疊、$0 API 費），直接按 Reply 即吸精準散戶："
-    )
-    markup = {
-        "inline_keyboard": [
-            [{"text": "𝕏 一鍵彈開預填回覆 (2秒發送)", "url": intent_url}],
-            [
-                {"text": f"🔎 原推文 (@{best_tgt['handle']})", "url": best_tgt["tweet_url"]},
-                {"text": "🛡 AlphaGate 報告", "url": report_url},
-            ],
-        ]
-    }
     sent_ok = notifier.send_direct(tg_msg, reply_markup=markup)
     if sent_ok:
         store.cache_set(f"sniper_mint:{mint}", True, ttl_sec=604800.0)
         store.cache_set(f"sniper_tweet:{best_tgt['tweet_id']}", True, ttl_sec=604800.0)
         store.cache_set(daily_key, sent_today + 1, ttl_sec=86400.0)
+        hist = store.kv_get("sniper_sent_messages")
+        items = list(hist) if isinstance(hist, list) else []
+        items.append(
+            {
+                "ts": int(time.time()),
+                "message_id": getattr(notifier, "last_message_id", None),
+                "mint": mint,
+                "symbol": sym,
+                "handle": best_tgt["handle"],
+                "tweet_id": best_tgt["tweet_id"],
+                "tweet_url": best_tgt["tweet_url"],
+            }
+        )
+        store.kv_set("sniper_sent_messages", items[-15:])
 
     return {
         "ok": True,

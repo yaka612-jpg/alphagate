@@ -15,6 +15,7 @@ import re
 import ssl
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Callable
@@ -275,6 +276,48 @@ class PublicTelegramCheckBot:
             payload["reply_to_message_id"] = int(reply_to_message_id)
         res = self._api_call("sendMessage", payload)
         return bool(res and res.get("ok"))
+
+    def edit_message(
+        self,
+        chat_id: Any,
+        message_id: int,
+        text: str,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> bool:
+        if self._sender_fn is not None:
+            return bool(self._sender_fn(chat_id, text, reply_markup))
+        token = self.settings.public_tg_bot_token
+        if not token:
+            return False
+        payload: dict[str, Any] = {
+            "chat_id": chat_id,
+            "message_id": int(message_id),
+            "text": text,
+            "disable_web_page_preview": True,
+        }
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
+        url = f"https://api.telegram.org/bot{token}/editMessageText"
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=8, context=self._ctx) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                return bool(data and data.get("ok"))
+        except urllib.error.HTTPError as exc:
+            try:
+                err_body = exc.read().decode("utf-8", errors="ignore")
+                if exc.code == 400 and "message is not modified" in err_body.lower():
+                    return True
+            except Exception:
+                pass
+            return False
+        except Exception:
+            return False
 
     def is_group_admin(self, chat_id: Any, user_id: Any) -> bool:
         if not user_id:

@@ -8,6 +8,7 @@ import queue
 import ssl
 import threading
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -94,6 +95,7 @@ class OwnerTelegramNotifier:
         self._hour_bucket: int = 0
         self._free_alerts_this_hour: int = 0
         self.last_reply_markup: dict[str, Any] | None = None
+        self.last_message_id: int | None = None
         self._queue: queue.Queue[str] | None = None
 
         if self._sender_fn is None and self.enabled:
@@ -145,6 +147,7 @@ class OwnerTelegramNotifier:
 
     def send_direct(self, text: str, reply_markup: dict[str, Any] | None = None) -> bool:
         self.last_reply_markup = reply_markup
+        self.last_message_id = None
         if self._sender_fn is not None:
             try:
                 return bool(self._sender_fn(text))
@@ -169,7 +172,60 @@ class OwnerTelegramNotifier:
         )
         try:
             with urllib.request.urlopen(req, timeout=6, context=self._ctx) as resp:
-                return resp.status == 200
+                raw = resp.read().decode("utf-8", errors="ignore")
+                try:
+                    data = json.loads(raw) if raw else {}
+                except Exception:
+                    data = {}
+                mid = ((data.get("result") or {}).get("message_id")) if isinstance(data, dict) else None
+                if mid:
+                    self.last_message_id = int(mid)
+                return bool(resp.status == 200 and (data.get("ok", True) if isinstance(data, dict) else True))
+        except Exception:
+            return False
+
+    def edit_direct(
+        self,
+        message_id: int,
+        text: str,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> bool:
+        self.last_reply_markup = reply_markup
+        if self._sender_fn is not None:
+            try:
+                return bool(self._sender_fn(text))
+            except Exception:
+                return False
+        if not self.settings.telegram_bot_token or not self.settings.telegram_chat_id:
+            return False
+        url = f"https://api.telegram.org/bot{self.settings.telegram_bot_token}/editMessageText"
+        body_obj: dict[str, Any] = {
+            "chat_id": self.settings.telegram_chat_id,
+            "message_id": int(message_id),
+            "text": text,
+            "disable_web_page_preview": True,
+        }
+        if reply_markup:
+            body_obj["reply_markup"] = reply_markup
+        payload = json.dumps(body_obj).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=6, context=self._ctx) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                return bool(resp.status == 200 and data.get("ok", True))
+        except urllib.error.HTTPError as exc:
+            try:
+                err_body = exc.read().decode("utf-8", errors="ignore")
+                if exc.code == 400 and "message is not modified" in err_body.lower():
+                    return True
+            except Exception:
+                pass
+            return False
         except Exception:
             return False
 
