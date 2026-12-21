@@ -82,34 +82,12 @@ def _http_get_json(url: str, timeout: float = 12.0) -> Any:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def discover_hot_solana_candidates(api_base: str, max_items: int = 20) -> list[dict[str, Any]]:
-    """Collect fresh hot Solana candidate mints from DexScreener Boosts + AlphaGate /api/seo/trending."""
+def discover_hot_solana_candidates(api_base: str, max_items: int = 24) -> list[dict[str, Any]]:
+    """Collect fresh hot Solana candidate mints from AlphaGate liquid spotlight + DexScreener Boosts."""
     candidates: list[dict[str, Any]] = []
     seen: set[str] = set()
 
-    # 1. Live DexScreener Boosted Solana new coins
-    for boost_url in (
-        "https://api.dexscreener.com/token-boosts/latest/v1",
-        "https://api.dexscreener.com/token-boosts/top/v1",
-    ):
-        try:
-            raw = _http_get_json(boost_url, timeout=8.0)
-        except Exception:
-            continue
-        if not isinstance(raw, list):
-            continue
-        for item in raw:
-            if not isinstance(item, dict) or str(item.get("chainId") or "").lower() != "solana":
-                continue
-            mint = str(item.get("tokenAddress") or "").strip()
-            if not mint or mint in seen or mint in SKIP_MINTS or not is_valid_solana_address(mint):
-                continue
-            seen.add(mint)
-            candidates.append({"mint": mint, "symbol": "", "is_new_pool": True, "source": "dexscreener_boost"})
-            if len(candidates) >= max_items:
-                return candidates
-
-    # 2. AlphaGate /api/seo/trending spotlight & harvested tokens
+    # 1. AlphaGate /api/seo/trending spotlight & harvested tokens (already filtered for real pool liquidity)
     try:
         trend = _http_get_json(f"{api_base.rstrip('/')}/api/seo/trending", timeout=10.0)
         if isinstance(trend, dict):
@@ -135,6 +113,28 @@ def discover_hot_solana_candidates(api_base: str, max_items: int = 20) -> list[d
     except Exception:
         pass
 
+    # 2. Live DexScreener Boosted Solana new coins (top first, then latest)
+    for boost_url in (
+        "https://api.dexscreener.com/token-boosts/top/v1",
+        "https://api.dexscreener.com/token-boosts/latest/v1",
+    ):
+        try:
+            raw = _http_get_json(boost_url, timeout=8.0)
+        except Exception:
+            continue
+        if not isinstance(raw, list):
+            continue
+        for item in raw:
+            if not isinstance(item, dict) or str(item.get("chainId") or "").lower() != "solana":
+                continue
+            mint = str(item.get("tokenAddress") or "").strip()
+            if not mint or mint in seen or mint in SKIP_MINTS or not is_valid_solana_address(mint):
+                continue
+            seen.add(mint)
+            candidates.append({"mint": mint, "symbol": "", "is_new_pool": True, "source": "dexscreener_boost"})
+            if len(candidates) >= max_items:
+                return candidates
+
     return candidates
 
 
@@ -149,7 +149,8 @@ def run_radar_once(
     tg_only: bool = False,
     x_only: bool = False,
     force: bool = False,
-    max_audit: int = 5,
+    max_audit: int = 8,
+    min_tvl_usd: float = 5_000.0,
     x_poster_fn: Any = None,
     tg_sender_fn: Any = None,
 ) -> dict[str, Any]:
@@ -196,6 +197,8 @@ def run_radar_once(
         rep_sym = str(rep.get("symbol") or "").strip().upper()
         if not force and not token.strip():
             if st.cache_get(f"autoposted:{rep_mint}") or (rep_sym and st.cache_get(f"autoposted_sym:{rep_sym}")):
+                continue
+            if float(rep.get("tvl_usd") or 0.0) < min_tvl_usd:
                 continue
         vol = float(rep.get("volume_24h_usd") or 0.0)
         flags = set(rep.get("risk_flag_keys") or [])

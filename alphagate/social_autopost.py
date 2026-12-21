@@ -111,10 +111,43 @@ _X_RISK_NOTES: dict[str, tuple[str, str, str]] = {
     "bundler_launcher_detected": ("Bundler launch tool", "批量發幣工具生成", "번들러 발행 도구"),
     "copycat_impersonator": ("Copycat ticker trap", "疑似同名仿盤假幣", "사칭 모방 코인 주의"),
     "dead_illiquid_pool": ("Dead illiquid pool", "極低成交死池", "거래실종 데드풀"),
+    "thin_pool_liquidity": ("Thin micro-pool (<$8K)", "池淺高波動 (<$8K)", "소규모 유동성 주의"),
     "ALLOW": ("Clean on-chain", "暫無高危陷阱", "온체인 안전"),
     "WARN": ("Caution flags", "中度風險留意", "리스크 주의"),
     "BLOCK": ("High risk trap", "極高危勿亂衝", "고위험 스캠"),
 }
+
+_HEADLINE_FLAG_PRIORITY: tuple[str, ...] = (
+    "permanent_delegate",
+    "non_transferable",
+    "copycat_impersonator",
+    "freeze_authority_active",
+    "mint_authority_active",
+    "transfer_fee",
+    "shared_funder_cluster",
+    "burner_cluster_suspected",
+    "bundler_launcher_detected",
+    "whale_concentration_high",
+    "wash_volume_anomaly",
+    "dead_illiquid_pool",
+    "high_exit_slippage",
+    "thin_pool_liquidity",
+    "onchain_unverified",
+    "whales_unverified",
+    "market_data_unverified",
+)
+
+
+def pick_headline_flag(flags: list[str] | None, guard: str) -> str:
+    """Select the highest-signal contract/forensic risk flag for social headlines over generic liquidity notes."""
+    flag_set = set(flags or [])
+    for key in _HEADLINE_FLAG_PRIORITY:
+        if key in flag_set and key in _X_RISK_NOTES:
+            return key
+    for key in (flags or []):
+        if key in _X_RISK_NOTES:
+            return key
+    return guard if guard in _X_RISK_NOTES else "WARN"
 
 
 def build_radar_monetization_links(mint_or_sym: str, lang: str, base_url: str) -> dict[str, str]:
@@ -174,7 +207,7 @@ def format_x_spotlight_post(rep: dict[str, Any], base_url: str, include_links: b
     vol_s = _fmt_usd(rep.get("volume_24h_usd", 0.0))
 
     flags = list(rep.get("risk_flag_keys") or [])
-    top_key = flags[0] if (flags and flags[0] in _X_RISK_NOTES) else guard
+    top_key = pick_headline_flag(flags, guard)
     en_note, zh_note, ko_note = _X_RISK_NOTES.get(top_key, _X_RISK_NOTES["WARN"])
 
     if include_links:
@@ -232,7 +265,7 @@ def format_tg_channel_post(rep: dict[str, Any], base_url: str) -> tuple[str, dic
     prog = str(rep.get("token_program") or "spl-token")
 
     flags = list(rep.get("risk_flag_keys") or [])
-    top_key = flags[0] if (flags and flags[0] in _X_RISK_NOTES) else guard
+    top_key = pick_headline_flag(flags, guard)
     en_note, zh_note, ko_note = _X_RISK_NOTES.get(top_key, _X_RISK_NOTES["WARN"])
 
     text = (

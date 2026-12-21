@@ -2231,6 +2231,106 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertEqual(st_t2, 301)
         self.assertEqual(hdrs_t2.get("location"), "/report/ko/BONK")
 
+    def test_40_split_dead_pool_vs_thin_liquidity_headline_priority_and_sniper_tvl_floor(self) -> None:
+        import urllib.parse as _up
+        from alphagate.growth_jobs import run_x_sniper_job
+        from alphagate.notifier import OwnerTelegramNotifier
+        from alphagate.social_autopost import pick_headline_flag
+
+        # 1. Active high-volume ($90K vol) micro-pool ($3.6K TVL) gets thin_pool_liquidity, NOT dead_illiquid_pool
+        micro_mint = b58encode(b"\x81" * 32)
+        self.store.cache_set(
+            f"pool:{micro_mint}",
+            {
+                "symbol": "CURVEX",
+                "name": "Curve Active",
+                "price_usd": 0.0002,
+                "tvl_usd": 3600.0,
+                "volume_24h_usd": 90000.0,
+                "buys_24h": 420,
+                "sells_24h": 310,
+                "pool_address": "PoolCurve111",
+                "data_source": "live",
+            },
+            ttl_sec=60.0,
+        )
+        st_m, _, raw_m = self._req(f"/api/free/quick-audit?token={micro_mint}&lang=zh-TW")
+        self.assertEqual(st_m, 200)
+        rep_m = json.loads(raw_m)
+        self.assertIn("thin_pool_liquidity", rep_m["risk_flag_keys"])
+        self.assertNotIn("dead_illiquid_pool", rep_m["risk_flag_keys"])
+        self.assertTrue(any("池深偏淺" in fl for fl in rep_m["localized_flags"]))
+
+        # 2. Truly dead low-volume ($800 vol) pool still gets dead_illiquid_pool
+        dead_mint = b58encode(b"\x82" * 32)
+        self.store.cache_set(
+            f"pool:{dead_mint}",
+            {
+                "symbol": "DEADX",
+                "name": "Dead Token",
+                "price_usd": 0.0001,
+                "tvl_usd": 15000.0,
+                "volume_24h_usd": 800.0,
+                "buys_24h": 3,
+                "sells_24h": 2,
+                "pool_address": "PoolDead111",
+                "data_source": "live",
+            },
+            ttl_sec=60.0,
+        )
+        st_d, _, raw_d = self._req(f"/api/free/quick-audit?token={dead_mint}&lang=zh-TW")
+        self.assertEqual(st_d, 200)
+        rep_d = json.loads(raw_d)
+        self.assertIn("dead_illiquid_pool", rep_d["risk_flag_keys"])
+
+        # 3. pick_headline_flag prioritizes forensic/insider/contract traps over generic liquidity notes
+        self.assertEqual(
+            pick_headline_flag(["thin_pool_liquidity", "burner_cluster_suspected", "high_exit_slippage"], "WARN"),
+            "burner_cluster_suspected",
+        )
+        self.assertEqual(
+            pick_headline_flag(["dead_illiquid_pool", "copycat_impersonator"], "BLOCK"),
+            "copycat_impersonator",
+        )
+
+        # 4. run_x_sniper_job skips $3.6K TVL micro-curve and selects $12K TVL graduated pool (TRAP_MINT)
+        tg_msgs: list[str] = []
+        notifier = OwnerTelegramNotifier(self.settings, sender_fn=lambda m: (tg_msgs.append(m) or True))
+
+        def _mock_get(url: str) -> Any:
+            if "token-boosts/top" in url:
+                return [
+                    {
+                        "chainId": "solana",
+                        "tokenAddress": micro_mint,
+                        "links": [{"type": "twitter", "url": "https://x.com/micro/status/2134900000000000001"}],
+                    },
+                    {
+                        "chainId": "solana",
+                        "tokenAddress": TRAP_MINT,
+                        "links": [{"type": "twitter", "url": "https://x.com/grad/status/2134900000000000002"}],
+                    },
+                ]
+            if "token-boosts/latest" in url:
+                return []
+            p = _up.urlparse(url)
+            rel = p.path + (f"?{p.query}" if p.query else "")
+            st_q, _, raw_q = self._req(rel)
+            if st_q != 200:
+                raise RuntimeError(f"HTTP {st_q}")
+            return json.loads(raw_q)
+
+        sn = run_x_sniper_job(
+            self.settings,
+            self.store,
+            notifier,
+            api_base=self.settings.public_base_url,
+            http_get_fn=_mock_get,
+        )
+        self.assertTrue(sn["ok"])
+        self.assertTrue(sn["sent"])
+        self.assertEqual(sn["mint"], TRAP_MINT)
+
 
 if __name__ == "__main__":
     unittest.main()

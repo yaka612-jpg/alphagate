@@ -22,7 +22,7 @@ from typing import Any, Callable
 from .config import SOL_MINT, Settings
 from .notifier import OwnerTelegramNotifier
 from .public_tg_bot import _fmt_usd
-from .social_autopost import _X_RISK_NOTES
+from .social_autopost import _X_RISK_NOTES, pick_headline_flag
 from .solana_pay import SolanaRPCClient, is_valid_solana_address
 from .store import AlphaGateStore
 
@@ -159,7 +159,7 @@ def format_x_sniper_reply_card(rep: dict[str, Any]) -> str:
     vol_s = _fmt_usd(rep.get("volume_24h_usd", 0.0))
 
     flags = list(rep.get("risk_flag_keys") or [])
-    top_key = flags[0] if (flags and flags[0] in _X_RISK_NOTES) else guard
+    top_key = pick_headline_flag(flags, guard)
     en_note, zh_note, _ = _X_RISK_NOTES.get(top_key, _X_RISK_NOTES["WARN"])
 
     return (
@@ -180,6 +180,7 @@ def run_x_sniper_job(
     http_get_fn: Callable[[str], Any] | None = None,
     max_daily: int = 4,
     min_volume_usd: float = 50_000.0,
+    min_tvl_usd: float = 8_000.0,
     force: bool = False,
 ) -> dict[str, Any]:
     """Scan DexScreener Boosts for active Solana X status tweets and push 1-tap pre-filled reply alert to owner TG."""
@@ -199,8 +200,8 @@ def run_x_sniper_job(
     targets: list[dict[str, str]] = []
     seen_mints: set[str] = set()
     for b_url in (
-        "https://api.dexscreener.com/token-boosts/latest/v1",
         "https://api.dexscreener.com/token-boosts/top/v1",
+        "https://api.dexscreener.com/token-boosts/latest/v1",
     ):
         try:
             raw = get_fn(b_url)
@@ -232,9 +233,9 @@ def run_x_sniper_job(
                     continue
             seen_mints.add(mint)
             targets.append({"mint": mint, "handle": matched_handle, "tweet_id": matched_tid, "tweet_url": matched_url})
-            if len(targets) >= 10:
+            if len(targets) >= 14:
                 break
-        if len(targets) >= 10:
+        if len(targets) >= 14:
             break
 
     if not targets:
@@ -243,7 +244,7 @@ def run_x_sniper_job(
     scored: list[tuple[tuple[int, float], dict[str, str], dict[str, Any]]] = []
     audited = 0
     for tgt in targets:
-        if audited >= 6:
+        if audited >= 8:
             break
         audited += 1
         try:
@@ -254,9 +255,11 @@ def run_x_sniper_job(
         if not isinstance(rep, dict) or not (rep.get("data_quality") or {}).get("fully_verified"):
             continue
         vol = float(rep.get("volume_24h_usd") or 0.0)
-        if not force and vol < min_volume_usd:
+        tvl = float(rep.get("tvl_usd") or 0.0)
+        if not force and (vol < min_volume_usd or tvl < min_tvl_usd):
             continue
-        has_flag = 1 if (rep.get("swap_guard") != "ALLOW" or bool(rep.get("risk_flag_keys"))) else 0
+        specific_flags = set(rep.get("risk_flag_keys") or []) - {"thin_pool_liquidity", "high_exit_slippage"}
+        has_flag = 1 if (rep.get("swap_guard") == "BLOCK" or bool(specific_flags)) else 0
         scored.append(((has_flag, vol), tgt, rep))
 
     if not scored:
@@ -279,7 +282,7 @@ def run_x_sniper_job(
     report_url = f"{public_base}/zh-TW?token={urllib.parse.quote(mint)}&unlock=1"
 
     flags = list(best_rep.get("risk_flag_keys") or [])
-    top_key = flags[0] if (flags and flags[0] in _X_RISK_NOTES) else guard
+    top_key = pick_headline_flag(flags, guard)
     _, zh_note, _ = _X_RISK_NOTES.get(top_key, _X_RISK_NOTES["WARN"])
 
     tg_msg = (

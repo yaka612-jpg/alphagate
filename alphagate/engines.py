@@ -573,9 +573,13 @@ class AlphaGateEngines:
             if canonical_token is not None:
                 flags.append("copycat_impersonator")
                 penalty += 28
-            if mint not in MINT_TO_META and ((vol24 < 2500.0 and tvl < 100_000.0) or tvl < 8000.0):
-                flags.append("dead_illiquid_pool")
-                penalty += 22
+            if mint not in MINT_TO_META:
+                if (vol24 < 2500.0 and tvl < 100_000.0) or (tvl < 1200.0 and vol24 < 10_000.0):
+                    flags.append("dead_illiquid_pool")
+                    penalty += 22
+                elif tvl < 8000.0:
+                    flags.append("thin_pool_liquidity")
+                    penalty += 14
 
         if wash_flag:
             flags.append("wash_volume_anomaly")
