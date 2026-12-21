@@ -2191,6 +2191,46 @@ class AlphaGateTestSuite(unittest.TestCase):
         finally:
             self.settings.owner_quiet_mode = False
 
+    def test_39_seo_canonical_hreflang_trailing_slash_redirect_and_clean_sitemap(self) -> None:
+        base = self.settings.public_base_url.rstrip("/")
+
+        # 1. Root / has canonical=/ and hreflang links
+        st_root, _, raw_root = self._req("/")
+        self.assertEqual(st_root, 200)
+        html_root = raw_root.decode("utf-8")
+        self.assertIn('<html lang="en">', html_root)
+        self.assertIn(f'<link rel="canonical" href="{base}/" />', html_root)
+        self.assertIn(f'hreflang="zh-TW" href="{base}/zh-TW"', html_root)
+
+        # 2. /zh-TW has localized lang, title, h1 & self-canonical
+        st_tw, _, raw_tw = self._req("/zh-TW")
+        self.assertEqual(st_tw, 200)
+        html_tw = raw_tw.decode("utf-8")
+        self.assertIn('<html lang="zh-TW">', html_tw)
+        self.assertIn(f'<link rel="canonical" href="{base}/zh-TW" />', html_tw)
+        self.assertIn("3 秒檢查 Solana 代幣安唔安全", html_tw)
+
+        # 3. /en returns 200 with canonical=/ (no redirect loop) and /sitemap.xml omits duplicate /en
+        st_en, _, raw_en = self._req("/en")
+        self.assertEqual(st_en, 200)
+        self.assertIn(f'<link rel="canonical" href="{base}/" />', raw_en.decode("utf-8"))
+
+        st_sm, _, raw_sm = self._req("/sitemap.xml")
+        self.assertEqual(st_sm, 200)
+        sm_txt = raw_sm.decode("utf-8")
+        self.assertIn(f"<loc>{base}/</loc>", sm_txt)
+        self.assertIn(f"<loc>{base}/zh-TW</loc>", sm_txt)
+        self.assertNotIn(f"<loc>{base}/en</loc>", sm_txt)
+
+        # 4. Trailing slashes 301-redirect cleanly to canonical non-trailing-slash paths
+        st_t1, hdrs_t1, _ = self._req("/zh-TW/")
+        self.assertEqual(st_t1, 301)
+        self.assertEqual(hdrs_t1.get("location"), "/zh-TW")
+
+        st_t2, hdrs_t2, _ = self._req("/report/ko/BONK/")
+        self.assertEqual(st_t2, 301)
+        self.assertEqual(hdrs_t2.get("location"), "/report/ko/BONK")
+
 
 if __name__ == "__main__":
     unittest.main()

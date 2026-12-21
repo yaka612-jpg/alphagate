@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import html
 import json
+import re
 import urllib.parse
 from typing import Any
 
-from .i18n import LANG_META, SUPPORTED_LANGS, UI_STRINGS, resolve_lang
+from .i18n import LANG_META, SUPPORTED_LANGS, UI_STRINGS, get_ui_strings, resolve_lang
 
 
 def render_seo_token_report_html(
@@ -156,12 +157,68 @@ def render_seo_token_report_html(
 </html>"""
 
 
+def render_localized_index_html(template_html: str, lang: str, base_url: str) -> str:
+    """Inject language-specific <html lang>, <title>, <meta description>, canonical & hreflang tags into index.html."""
+    norm = resolve_lang(query_lang=lang)
+    ui = get_ui_strings(norm)
+    base = base_url.rstrip("/")
+    canon_url = f"{base}/" if norm == "en" else f"{base}/{norm}"
+
+    head_links = [
+        f'  <link rel="canonical" href="{html.escape(canon_url)}" />',
+        f'  <link rel="alternate" hreflang="en" href="{html.escape(base)}/" />',
+    ]
+    for code in SUPPORTED_LANGS:
+        if code != "en":
+            head_links.append(f'  <link rel="alternate" hreflang="{code}" href="{html.escape(base)}/{code}" />')
+    head_links.append(f'  <link rel="alternate" hreflang="x-default" href="{html.escape(base)}/" />')
+    links_block = "\n".join(head_links)
+
+    out = template_html.replace('<html lang="en">', f'<html lang="{norm}">', 1)
+    if norm != "en":
+        hero_title = str(ui.get("simple_hero_title") or "AlphaGate Solana Token Safety Check")
+        hero_sub = str(ui.get("simple_hero_sub") or "")
+        esc_title = html.escape(hero_title)
+        esc_sub = html.escape(hero_sub)
+        out = re.sub(
+            r"<title>.*?</title>",
+            f"<title>{esc_title} | AlphaGate Solana</title>",
+            out,
+            count=1,
+            flags=re.S,
+        )
+        if esc_sub:
+            out = re.sub(
+                r'<meta name="description" content="[^"]*"\s*/>',
+                f'<meta name="description" content="{esc_sub}" />',
+                out,
+                count=1,
+            )
+            out = re.sub(
+                r'<p id="simple-hero-sub" class="hero-sub">.*?</p>',
+                f'<p id="simple-hero-sub" class="hero-sub">{esc_sub}</p>',
+                out,
+                count=1,
+                flags=re.S,
+            )
+        out = re.sub(
+            r'<h1 id="simple-hero-title">.*?</h1>',
+            f'<h1 id="simple-hero-title">{esc_title}</h1>',
+            out,
+            count=1,
+            flags=re.S,
+        )
+    out = out.replace("</head>", f"{links_block}\n</head>", 1)
+    return out
+
+
 def render_sitemap_xml(base_url: str, token_symbols: list[str]) -> str:
-    """Generate XML sitemap covering all 8 language homepages and 8 x N localized token reports."""
+    """Generate XML sitemap covering canonical homepages and 8 x N localized token reports."""
     base = base_url.rstrip("/")
     urls: list[str] = [f"  <url><loc>{base}/</loc><priority>1.0</priority></url>"]
     for lang in SUPPORTED_LANGS:
-        urls.append(f"  <url><loc>{base}/{lang}</loc><priority>0.9</priority></url>")
+        if lang != "en":
+            urls.append(f"  <url><loc>{base}/{lang}</loc><priority>0.9</priority></url>")
     for lang in SUPPORTED_LANGS:
         for sym in token_symbols:
             urls.append(f"  <url><loc>{base}/report/{lang}/{html.escape(sym)}</loc><priority>0.8</priority></url>")

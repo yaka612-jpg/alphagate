@@ -22,7 +22,7 @@ from .mcp_server import MCP_TOOLS, authorize_paid_access, handle_mcp_jsonrpc
 from .notifier import OwnerTelegramNotifier
 from .polyquant_bridge import PolyQuantBridge
 from .public_tg_bot import PublicTelegramCheckBot
-from .seo import render_seo_token_report_html, render_sitemap_xml
+from .seo import render_localized_index_html, render_seo_token_report_html, render_sitemap_xml
 from .social_autopost import SocialAutoPoster
 from .solana_pay import (
     SolanaRPCClient,
@@ -189,10 +189,28 @@ def make_handler(app: AlphaGateApp):
             path = parsed.path
             qs = urllib.parse.parse_qs(parsed.query)
 
+            # Canonicalize trailing slashes on storefront language paths & SSR report paths
+            if path != "/" and path.endswith("/"):
+                clean_p = path.rstrip("/")
+                if clean_p.strip("/") in SUPPORTED_LANGS or clean_p.startswith("/report/"):
+                    dest = f"{clean_p}?{parsed.query}" if parsed.query else clean_p
+                    self._send_bytes(301, b"", "text/plain; charset=utf-8", extra_headers={"Location": dest})
+                    return
+
             # Storefront root & 8-language paths (/en, /zh-TW, /ko, /vi, ...)
             stripped = path.strip("/")
             if path == "/" or stripped in SUPPORTED_LANGS:
-                self._send_file(STATIC_DIR / "index.html")
+                idx_path = STATIC_DIR / "index.html"
+                if idx_path.exists() and idx_path.is_file():
+                    page_lang = "en" if path == "/" else stripped
+                    doc = render_localized_index_html(
+                        idx_path.read_text(encoding="utf-8"),
+                        page_lang,
+                        app.settings.public_base_url,
+                    )
+                    self._send_bytes(200, doc.encode("utf-8"), "text/html; charset=utf-8")
+                else:
+                    self._send_json(404, {"error": "File not found"})
                 return
 
             if path.startswith("/static/"):
@@ -210,6 +228,11 @@ def make_handler(app: AlphaGateApp):
                 if len(parts) == 3:
                     lang = resolve_lang(path_lang=parts[1])
                     token_q = urllib.parse.unquote(parts[2])
+                    seo_cache_key = f"seo_html:{lang}:{token_q.upper()}"
+                    cached_html = app.store.cache_get(seo_cache_key)
+                    if isinstance(cached_html, str) and cached_html:
+                        self._send_bytes(200, cached_html.encode("utf-8"), "text/html; charset=utf-8")
+                        return
                     try:
                         preview = app.engines.quick_risk_preview(token_q, lang=lang)
                         if not getattr(self, "_suppress_body", False):
@@ -223,6 +246,8 @@ def make_handler(app: AlphaGateApp):
                                 via="SEO 報告頁",
                             )
                         html_doc = render_seo_token_report_html(preview, lang=lang, base_url=app.settings.public_base_url)
+                        if (preview.get("data_quality") or {}).get("mint_verified"):
+                            app.store.cache_set(seo_cache_key, html_doc, ttl_sec=900.0)
                         self._send_bytes(200, html_doc.encode("utf-8"), "text/html; charset=utf-8")
                     except Exception as exc:
                         self._send_json(400, {"error": str(exc)})
