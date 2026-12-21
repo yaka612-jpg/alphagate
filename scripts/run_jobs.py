@@ -21,7 +21,13 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from alphagate.config import load_settings
-from alphagate.growth_jobs import run_daily_digest_job, run_x_sniper_job, submit_indexnow_batch
+from alphagate.engines import AlphaGateEngines
+from alphagate.growth_jobs import (
+    push_manual_x_lead_pack,
+    run_daily_digest_job,
+    run_x_sniper_job,
+    submit_indexnow_batch,
+)
 from alphagate.notifier import OwnerTelegramNotifier
 from alphagate.solana_pay import SolanaRPCClient
 from alphagate.store import AlphaGateStore
@@ -29,8 +35,9 @@ from alphagate.store import AlphaGateStore
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run AlphaGate automated growth & treasury jobs")
-    parser.add_argument("job", choices=["indexnow", "sniper", "digest", "all"], help="Which job to execute")
+    parser.add_argument("job", choices=["indexnow", "sniper", "digest", "leads", "all"], help="Which job to execute")
     parser.add_argument("--api-base", default="", help="Local/public AlphaGate HTTP base URL for quick-audit")
+    parser.add_argument("--count", type=int, default=3, help="Number of manual lead cards for leads job (1-5)")
     parser.add_argument("--force", action="store_true", help="Ignore daily cap / dedup on sniper job")
     parser.add_argument("--json", action="store_true", help="Print JSON output")
     args = parser.parse_args(argv)
@@ -53,6 +60,15 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.job in ("digest", "all"):
         out["digest"] = run_daily_digest_job(cfg, store, rpc, notifier)
+    if args.job == "leads":
+        engines = AlphaGateEngines(cfg, store, rpc_client=rpc)
+        out["leads"] = push_manual_x_lead_pack(
+            cfg,
+            store,
+            audit_fn=lambda m: engines.quick_risk_preview(m, lang="en"),
+            send_fn=lambda txt, mk: notifier.send_direct(txt, reply_markup=mk),
+            count=args.count,
+        )
 
     if args.json:
         print(json.dumps(out, ensure_ascii=False, indent=2), flush=True)

@@ -2415,6 +2415,104 @@ class AlphaGateTestSuite(unittest.TestCase):
         )
         self.assertEqual(st_ext_429, 429)
 
+    def test_42_manual_x_lead_pack_cashtag_and_owner_only_snipe_command(self) -> None:
+        from unittest.mock import patch
+        from alphagate.growth_jobs import push_manual_x_lead_pack
+        from alphagate.public_tg_bot import PublicTelegramCheckBot
+
+        # 1. push_manual_x_lead_pack discovers both token-profiles /status/ tweets (with Quote btn) & X-handle cashtag leads
+        safe_mint = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"
+
+        def _mock_dex_get(url: str) -> Any:
+            if "token-boosts/top" in url:
+                return [
+                    {
+                        "chainId": "solana",
+                        "tokenAddress": safe_mint,
+                        "links": [{"type": "twitter", "url": "https://x.com/bonk_inu"}],
+                    }
+                ]
+            if "token-profiles/latest" in url:
+                return [
+                    {
+                        "chainId": "solana",
+                        "tokenAddress": TRAP_MINT,
+                        "links": [{"type": "twitter", "url": "https://x.com/orangie/status/2134567461735522331"}],
+                    }
+                ]
+            return []
+
+        sent_cards: list[tuple[str, dict[str, Any]]] = []
+        pack1 = push_manual_x_lead_pack(
+            self.settings,
+            self.store,
+            audit_fn=lambda m: self.engines.quick_risk_preview(m, lang="en"),
+            send_fn=lambda txt, mk: (sent_cards.append((txt, mk)) or True),
+            count=3,
+            http_get_fn=_mock_dex_get,
+            extra_button_row=[{"text": "🎯 再抽 3 個新引流目標", "callback_data": "snipe:3"}],
+        )
+        self.assertTrue(pack1["ok"])
+        self.assertEqual(pack1["sent_count"], 2)
+        kinds = [it["kind"] for it in pack1["items"]]
+        self.assertIn("status", kinds)
+        self.assertIn("cashtag", kinds)
+        # Status card has Reply + Quote buttons; cashtag card has 1-tap $TICKER post + CA search buttons; last card has callback
+        self.assertTrue(any("引用轉發" in json.dumps(mk, ensure_ascii=False) for _, mk in sent_cards))
+        self.assertTrue(any("熱搜防伏貼" in json.dumps(mk, ensure_ascii=False) for _, mk in sent_cards))
+        self.assertEqual(sent_cards[-1][1]["inline_keyboard"][-1][0]["callback_data"], "snipe:3")
+
+        # Second call deduplicates already-sent targets for 6h
+        pack2 = push_manual_x_lead_pack(
+            self.settings,
+            self.store,
+            audit_fn=lambda m: self.engines.quick_risk_preview(m, lang="en"),
+            send_fn=lambda txt, mk: True,
+            count=3,
+            http_get_fn=_mock_dex_get,
+        )
+        self.assertEqual(pack2["sent_count"], 0)
+
+        # 2. Owner-only /snipe command & snipe:3 callback in PublicTelegramCheckBot
+        self.settings.telegram_chat_id = "245879006"
+        self.store.cache_set(f"manual_lead:{TRAP_MINT}", False, ttl_sec=1.0)
+        bot_msgs: list[tuple[Any, str, Any]] = []
+        bot = PublicTelegramCheckBot(
+            self.settings,
+            self.engines,
+            store=self.store,
+            sender_fn=lambda cid, txt, mk: (bot_msgs.append((cid, txt, mk)) or True),
+        )
+        # Non-owner is ignored
+        res_stranger = bot.handle_update(
+            {
+                "message": {
+                    "message_id": 10,
+                    "chat": {"id": 999999, "type": "private"},
+                    "from": {"id": 999999, "language_code": "zh-TW"},
+                    "text": "/snipe",
+                }
+            }
+        )
+        self.assertFalse(res_stranger["handled"])
+        self.assertEqual(res_stranger["reason"], "not_owner")
+
+        # Owner succeeds via /snipe
+        with patch("alphagate.growth_jobs._http_get_json", side_effect=_mock_dex_get):
+            res_owner = bot.handle_update(
+                {
+                    "message": {
+                        "message_id": 11,
+                        "chat": {"id": 245879006, "type": "private"},
+                        "from": {"id": 245879006, "language_code": "zh-TW"},
+                        "text": "/snipe 2",
+                    }
+                }
+            )
+        self.assertTrue(res_owner["handled"])
+        self.assertEqual(res_owner["action"], "owner_snipe")
+        self.assertGreaterEqual(res_owner["sent_count"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

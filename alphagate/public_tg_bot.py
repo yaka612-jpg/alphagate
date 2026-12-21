@@ -377,6 +377,40 @@ class PublicTelegramCheckBot:
             "You'll get an instant alert if LP drops ≥35%, price crashes ≥45%, or guard turns BLOCK. (/watchlist)",
         )
 
+    def _is_owner(self, chat_id: Any, user_id: Any) -> bool:
+        owner_id = str(self.settings.telegram_chat_id or "").strip()
+        if not owner_id:
+            return False
+        return owner_id in {str(chat_id or "").strip(), str(user_id or "").strip()}
+
+    def _handle_owner_snipe(
+        self,
+        chat_id: Any,
+        count: int = 3,
+        reply_to_message_id: int | None = None,
+        http_get_fn: Callable[[str], Any] | None = None,
+    ) -> dict[str, Any]:
+        if self.store is None:
+            return {"handled": False, "reason": "no_store"}
+        from .growth_jobs import push_manual_x_lead_pack
+
+        res = push_manual_x_lead_pack(
+            self.settings,
+            self.store,
+            audit_fn=lambda m: self.engines.quick_risk_preview(m, lang="en"),
+            send_fn=lambda txt, mk: self.send_message(chat_id, txt, reply_markup=mk),
+            count=count,
+            http_get_fn=http_get_fn,
+            extra_button_row=[{"text": "🎯 再抽 3 個新引流目標", "callback_data": "snipe:3"}],
+        )
+        if int(res.get("sent_count") or 0) == 0:
+            self.send_message(
+                chat_id,
+                "🎯 暫時未搵到全新且符合 TVL ≥ $8K、24h 成交 ≥ $50K 嘅未發目標，隔 15–30 分鐘再按 /snipe 即可。",
+                reply_to_message_id=reply_to_message_id,
+            )
+        return {"handled": True, "action": "owner_snipe", "sent_count": int(res.get("sent_count") or 0)}
+
     def handle_update(self, update: dict[str, Any]) -> dict[str, Any]:
         cb = update.get("callback_query")
         if isinstance(cb, dict):
@@ -403,6 +437,17 @@ class PublicTelegramCheckBot:
                     self._api_call("answerCallbackQuery", {"callback_query_id": cb_id, "text": ack[:180]})
                 self.send_message(chat_id, ack)
                 return {"handled": True, "action": "cb_unwatch", "removed": removed}
+            if data_s.startswith("snipe:"):
+                if not self._is_owner(chat_id, from_u.get("id")):
+                    return {"handled": False, "reason": "not_owner"}
+                raw_cnt = data_s.split(":", 1)[1].strip()
+                try:
+                    cnt = max(1, min(int(raw_cnt or "3"), 5))
+                except ValueError:
+                    cnt = 3
+                if cb_id and self.settings.public_tg_bot_token:
+                    self._api_call("answerCallbackQuery", {"callback_query_id": cb_id, "text": "🎯 正在掃描最新高流量新幣..."})
+                return self._handle_owner_snipe(chat_id, count=cnt)
             return {"handled": False, "reason": "unknown_callback"}
 
         msg = update.get("message") or {}
@@ -455,6 +500,18 @@ class PublicTelegramCheckBot:
                 kb.append([{"text": f"🔍 Check & Swap ${tok['symbol']}", "url": f"{base}/{lang}?token={tok['mint']}"}])
             self.send_message(chat_id, "\n".join(lines), reply_markup={"inline_keyboard": kb}, reply_to_message_id=msg_id)
             return {"handled": True, "action": "trending", "count": len(spots)}
+
+        if cmd in ("/snipe", "/lead", "/leads"):
+            if chat_type != "private" or not self._is_owner(chat_id, from_u.get("id")):
+                return {"handled": False, "reason": "not_owner"}
+            parts = text.split(None, 1)
+            cnt = 3
+            if len(parts) > 1:
+                try:
+                    cnt = max(1, min(int(parts[1].strip().split()[0]), 5))
+                except ValueError:
+                    cnt = 3
+            return self._handle_owner_snipe(chat_id, count=cnt, reply_to_message_id=msg_id)
 
         if cmd == "/watch":
             parts = text.split(None, 1)

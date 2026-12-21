@@ -27,6 +27,10 @@ from .solana_pay import SolanaRPCClient, is_valid_solana_address
 from .store import AlphaGateStore
 
 X_STATUS_URL_RE = re.compile(r"https?://(?:www\.)?(?:x|twitter)\.com/([A-Za-z0-9_]{1,20})/status/(\d{10,25})")
+X_PROFILE_OR_COMM_RE = re.compile(
+    r"https?://(?:www\.)?(?:x|twitter)\.com/(?:i/communities/\d+|(?!(?:intent|search|home|i|share)\b)[A-Za-z0-9_]{1,20})(?:[/?#].*)?$",
+    re.IGNORECASE,
+)
 
 SKIP_MINTS = {
     "So11111111111111111111111111111111111111112",
@@ -193,6 +197,7 @@ def build_x_sniper_tg_alert(
         f"https://x.com/intent/tweet?in_reply_to={tweet_id}"
         f"&text={urllib.parse.quote(reply_card, safe='')}"
     )
+    quote_url = f"https://x.com/intent/tweet?text={urllib.parse.quote(reply_card + chr(10) + tweet_url, safe='')}"
     report_url = f"{public_base.rstrip('/')}/zh-TW?token={urllib.parse.quote(mint)}&unlock=1"
 
     flags = list(rep.get("risk_flag_keys") or [])
@@ -201,15 +206,16 @@ def build_x_sniper_tg_alert(
 
     tg_msg = (
         f"{header_prefix} ${sym} ({score}/100 · {guard})\n"
-        f"新幣剛買 DexScreener Boost 並附有宣傳推文 (@{handle})\n"
+        f"新幣剛買 DexScreener Boost / Profile 並附有宣傳推文 (@{handle})\n"
         f"• 池深 TVL: {tvl_s} · 24h 成交: {vol_s}\n"
         f"• 鏈上診斷: {zh_note}\n"
         f"• CA: {mint}\n\n"
-        f"👇 撳下面第一粒掣會自動打開 X 並填好整張防伏卡（零外鏈免摺疊、$0 API 費），直接按 Reply 即吸精準散戶："
+        f"👇 撳第一粒掣直接回覆原帖，或撳第二粒掣「引用轉發 (Quote)」更防限流（零外鏈、$0 API 費）："
     )
     markup = {
         "inline_keyboard": [
             [{"text": "𝕏 一鍵彈開預填回覆 (2秒發送)", "url": intent_url}],
+            [{"text": "🔁 一鍵引用轉發 (Quote 更防摺疊)", "url": quote_url}],
             [
                 {"text": f"🔎 原推文 (@{handle})", "url": tweet_url},
                 {"text": "🛡 AlphaGate 報告", "url": report_url},
@@ -217,6 +223,201 @@ def build_x_sniper_tg_alert(
         ]
     }
     return tg_msg, markup, intent_url
+
+
+def build_x_cashtag_lead_tg_alert(
+    rep: dict[str, Any],
+    x_url: str,
+    public_base: str,
+    header_prefix: str = "🔥 [X 熱搜高流量引流卡]",
+) -> tuple[str, dict[str, Any], str]:
+    """Build 1-tap $TICKER + CA original X post card (0 cold-reply ban risk, $0 API cost) + live CA search link."""
+    mint = str(rep.get("mint") or "").strip()
+    sym = str(rep.get("symbol") or "TOKEN").strip()
+    score = int(rep.get("safety_score") or 0)
+    guard = str(rep.get("swap_guard") or "WARN")
+    vol_s = _fmt_usd(rep.get("volume_24h_usd", 0.0))
+    tvl_s = _fmt_usd(rep.get("tvl_usd", 0.0))
+
+    reply_card = format_x_sniper_reply_card(rep)
+    post_intent_url = f"https://x.com/intent/tweet?text={urllib.parse.quote(reply_card, safe='')}"
+    search_url = f"https://x.com/search?q={urllib.parse.quote(mint)}&f=live"
+    report_url = f"{public_base.rstrip('/')}/zh-TW?token={urllib.parse.quote(mint)}&unlock=1"
+
+    flags = list(rep.get("risk_flag_keys") or [])
+    top_key = pick_headline_flag(flags, guard)
+    _, zh_note, _ = _X_RISK_NOTES.get(top_key, _X_RISK_NOTES["WARN"])
+
+    tg_msg = (
+        f"{header_prefix} ${sym} ({score}/100 · {guard})\n"
+        f"高成交熱門幣（散戶正於 X 搜尋 ${sym} / CA）\n"
+        f"• 池深 TVL: {tvl_s} · 24h 成交: {vol_s}\n"
+        f"• 鏈上診斷: {zh_note}\n"
+        f"• CA: {mint}\n\n"
+        f"👇 撳第一粒掣發自己主頁「熱搜防伏貼」（零外鏈、$0 API 費、0% 冷回覆封號風險），或撳第二粒掣搵最新熱帖回覆："
+    )
+    row2: list[dict[str, str]] = [{"text": "🔥 X 搜 CA 搵熱帖回覆", "url": search_url}]
+    if x_url:
+        row2.append({"text": "📣 項目方 X", "url": x_url})
+    markup = {
+        "inline_keyboard": [
+            [{"text": "𝕏 一鍵發熱搜防伏貼 ($0 API·零封號)", "url": post_intent_url}],
+            row2,
+            [{"text": "🛡 AlphaGate 報告", "url": report_url}],
+        ]
+    }
+    return tg_msg, markup, post_intent_url
+
+
+def push_manual_x_lead_pack(
+    settings: Settings,
+    store: AlphaGateStore,
+    audit_fn: Callable[[str], dict[str, Any]],
+    send_fn: Callable[[str, dict[str, Any]], bool],
+    count: int = 3,
+    http_get_fn: Callable[[str], Any] | None = None,
+    min_volume_usd: float = 50_000.0,
+    min_tvl_usd: float = 8_000.0,
+    extra_button_row: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """On-demand manual X lead-gen pack mixing KOL/promo /status/ replies and mega-volume $TICKER+CA search cards."""
+    want = max(1, min(int(count or 3), 5))
+    get_fn = http_get_fn or _http_get_json
+    public_base = (settings.public_base_url or "https://alphagate402.xyz").rstrip("/")
+
+    status_cands: list[dict[str, str]] = []
+    cashtag_cands: list[dict[str, str]] = []
+    seen_mints: set[str] = set()
+
+    for b_url in (
+        "https://api.dexscreener.com/token-boosts/top/v1",
+        "https://api.dexscreener.com/token-profiles/latest/v1",
+        "https://api.dexscreener.com/token-boosts/latest/v1",
+    ):
+        try:
+            raw = get_fn(b_url)
+        except Exception:
+            continue
+        if not isinstance(raw, list):
+            continue
+        for item in raw:
+            if not isinstance(item, dict) or str(item.get("chainId") or "").lower() != "solana":
+                continue
+            mint = str(item.get("tokenAddress") or "").strip()
+            if not mint or mint in seen_mints or mint in SKIP_MINTS or not is_valid_solana_address(mint):
+                continue
+            if store.cache_get(f"manual_lead:{mint}"):
+                continue
+            links = item.get("links") or []
+            matched_handle = ""
+            matched_tid = ""
+            matched_url = ""
+            profile_url = ""
+            for lk in links:
+                u = str((lk.get("url") if isinstance(lk, dict) else "") or "").strip()
+                if not u:
+                    continue
+                m_st = X_STATUS_URL_RE.search(u)
+                if m_st:
+                    matched_handle, matched_tid = m_st.group(1), m_st.group(2)
+                    matched_url = f"https://x.com/{matched_handle}/status/{matched_tid}"
+                    break
+                if not profile_url and X_PROFILE_OR_COMM_RE.match(u):
+                    profile_url = u
+            if matched_tid and len(status_cands) < 10:
+                seen_mints.add(mint)
+                status_cands.append(
+                    {
+                        "kind": "status",
+                        "mint": mint,
+                        "handle": matched_handle,
+                        "tweet_id": matched_tid,
+                        "tweet_url": matched_url,
+                    }
+                )
+            elif profile_url and len(cashtag_cands) < 10:
+                seen_mints.add(mint)
+                cashtag_cands.append({"kind": "cashtag", "mint": mint, "x_url": profile_url})
+
+    candidates = status_cands + cashtag_cands
+    if not candidates:
+        return {"ok": True, "sent_count": 0, "items": [], "reason": "no_fresh_candidates"}
+
+    scored: list[tuple[tuple[int, int, float], dict[str, str], dict[str, Any]]] = []
+    audited = 0
+    for cand in candidates:
+        if audited >= 16:
+            break
+        audited += 1
+        try:
+            rep = audit_fn(cand["mint"])
+        except Exception:
+            continue
+        if not isinstance(rep, dict) or not (rep.get("data_quality") or {}).get("fully_verified"):
+            continue
+        vol = float(rep.get("volume_24h_usd") or 0.0)
+        tvl = float(rep.get("tvl_usd") or 0.0)
+        if vol < min_volume_usd or tvl < min_tvl_usd:
+            continue
+        specific_flags = set(rep.get("risk_flag_keys") or []) - {"thin_pool_liquidity", "high_exit_slippage"}
+        has_flag = 1 if (rep.get("swap_guard") == "BLOCK" or bool(specific_flags)) else 0
+        is_status = 1 if cand["kind"] == "status" else 0
+        scored.append(((has_flag, is_status, vol), cand, rep))
+
+    if not scored:
+        return {"ok": True, "sent_count": 0, "items": [], "audited": audited, "reason": "no_qualified_targets"}
+
+    scored.sort(key=lambda e: e[0], reverse=True)
+    chosen = scored[:want]
+    sent_items: list[dict[str, Any]] = []
+
+    for idx, (_, cand, rep) in enumerate(chosen):
+        mint = str(rep.get("mint") or cand["mint"])
+        sym = str(rep.get("symbol") or "TOKEN")
+        score = int(rep.get("safety_score") or 0)
+        guard = str(rep.get("swap_guard") or "WARN")
+        top_key = pick_headline_flag(rep.get("risk_flag_keys"), guard)
+        _, zh_note, _ = _X_RISK_NOTES.get(top_key, _X_RISK_NOTES["WARN"])
+
+        if cand["kind"] == "status":
+            tg_msg, markup, intent_url = build_x_sniper_tg_alert(
+                rep,
+                handle=cand["handle"],
+                tweet_id=cand["tweet_id"],
+                tweet_url=cand["tweet_url"],
+                public_base=public_base,
+            )
+        else:
+            tg_msg, markup, intent_url = build_x_cashtag_lead_tg_alert(
+                rep,
+                x_url=cand.get("x_url", ""),
+                public_base=public_base,
+            )
+
+        if extra_button_row and idx == len(chosen) - 1:
+            markup = {"inline_keyboard": list(markup.get("inline_keyboard") or []) + [extra_button_row]}
+
+        ok = bool(send_fn(tg_msg, markup))
+        if ok:
+            store.cache_set(f"manual_lead:{mint}", True, ttl_sec=21600.0)
+            sent_items.append(
+                {
+                    "kind": cand["kind"],
+                    "symbol": sym,
+                    "mint": mint,
+                    "score": score,
+                    "guard": guard,
+                    "tvl_usd": round(float(rep.get("tvl_usd") or 0.0), 2),
+                    "volume_24h_usd": round(float(rep.get("volume_24h_usd") or 0.0), 2),
+                    "headline_zh": zh_note,
+                    "target_url": cand.get("tweet_url") or cand.get("x_url") or "",
+                    "intent_url": intent_url,
+                }
+            )
+            if idx < len(chosen) - 1:
+                time.sleep(0.6)
+
+    return {"ok": True, "sent_count": len(sent_items), "audited": audited, "items": sent_items}
 
 
 def run_x_sniper_job(
@@ -249,6 +450,7 @@ def run_x_sniper_job(
     for b_url in (
         "https://api.dexscreener.com/token-boosts/top/v1",
         "https://api.dexscreener.com/token-boosts/latest/v1",
+        "https://api.dexscreener.com/token-profiles/latest/v1",
     ):
         try:
             raw = get_fn(b_url)
