@@ -178,17 +178,18 @@ def format_x_radar_links_reply(rep: dict[str, Any], base_url: str) -> str:
     sym = str(rep.get("symbol") or "TOKEN").strip().lstrip("$") or "TOKEN"
     mint = str(rep.get("mint") or "").strip()
     links = build_radar_monetization_links(mint or sym, "en", base_url)
+    # X API v2 enforces max 1 cashtag ($SYMBOL) per post; use plain {sym} on any second mention
     if guard == "BLOCK":
         return (
             f"🚨 ${sym} flagged HIGH RISK — Safe Buy Blink disabled.\n\n"
-            f"🕵️ Expose hidden ${sym} insider bundle wallets & $500–$10K net exit table ($0.02 · 0 SOL gas):\n"
+            f"🕵️ Expose hidden {sym} insider bundle wallets & 500–10K USD net exit table (0.02 USDC · 0 SOL gas):\n"
             f"{links['dossier_unlock_url']}\n\n"
             f"NFA / DYOR"
         )
     return (
-        f"🕵️ Expose hidden ${sym} insider bundle wallets & $500–$10K net exit table ($0.02 · 0 SOL gas):\n"
+        f"🕵️ Expose hidden ${sym} insider bundle wallets & 500–10K USD net exit table (0.02 USDC · 0 SOL gas):\n"
         f"{links['dossier_unlock_url']}\n\n"
-        f"⚡ 1-Click ${sym} Safe Swap Blink (0.5% Jupiter fee):\n"
+        f"⚡ 1-Click {sym} Safe Swap Blink (0.5% Jupiter fee):\n"
         f"{links['blink_dial_url']}"
     )
 
@@ -798,14 +799,18 @@ class SocialAutoPoster:
         x_ok = False
         x_reply_ok = False
         tg_ok = False
+        parent_x_info: dict[str, Any] = {}
         link_mode = str(getattr(self.settings, "x_radar_link_mode", "bio") or "bio").strip().lower()
         x_text = format_x_spotlight_post(rep, self.settings.public_base_url, include_links=(link_mode == "inline"))
         if self.x_enabled:
             x_ok = self.post_to_x(x_text)
+            parent_x_info = dict(self.last_x_info)
             if x_ok and link_mode == "reply":
-                parent_tid = str(self.last_x_info.get("tweet_id") or "").strip() or None
+                parent_tid = str(parent_x_info.get("tweet_id") or "").strip() or None
                 reply_txt = format_x_radar_links_reply(rep, self.settings.public_base_url)
                 x_reply_ok = self.post_to_x(reply_txt, reply_to_tweet_id=parent_tid)
+                if not x_reply_ok and self.last_x_info.get("error"):
+                    parent_x_info["reply_error"] = self.last_x_info.get("error")
         if self.tg_channel_enabled and self.public_tg_bot is not None:
             card_text, markup = format_tg_channel_post(rep, base_url=self.settings.public_base_url)
             tg_ok = self.public_tg_bot.send_message(self.settings.public_tg_channel_id, card_text, reply_markup=markup)
@@ -819,7 +824,7 @@ class SocialAutoPoster:
             "mint": mint,
             "x_ok": x_ok,
             "x_reply_ok": x_reply_ok,
-            "x_info": dict(self.last_x_info),
+            "x_info": parent_x_info or dict(self.last_x_info),
             "tg_ok": tg_ok,
             "x_text": x_text,
         }

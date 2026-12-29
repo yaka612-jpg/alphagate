@@ -2563,6 +2563,14 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertIn("$1PILLY", sniper_txt)
         self.assertNotIn("$$1PILLY", sniper_txt)
 
+        # X API v2 enforces max 1 $SYMBOL cashtag per post in 1st-floor reply (both WARN and BLOCK)
+        import re
+        from alphagate.social_autopost import format_x_radar_links_reply
+        for g_val in ("WARN", "BLOCK"):
+            rep_short = {**rep_dollar, "symbol": "SI", "swap_guard": g_val}
+            r_txt = format_x_radar_links_reply(rep_short, self.settings.public_base_url)
+            self.assertLessEqual(len(re.findall(r"\$[A-Za-z][A-Za-z0-9]{0,9}", r_txt)), 1)
+
         # 4. build_partner_trade_links reports configured map accurately
         self.settings.gmgn_ref_code = "kuRAWlRb"
         self.settings.trojan_ref_code = ""
