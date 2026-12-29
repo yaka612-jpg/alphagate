@@ -56,9 +56,10 @@ def _harvest_dexscreener_boosts(
     discovered: dict[str, dict[str, Any]],
     errors: list[str],
 ) -> None:
-    """Pull real-time DexScreener boosted Solana new coins and enrich with batch pair liquidity/volume."""
+    """Pull real-time DexScreener boosted & profiled Solana new coins and enrich in <=30-mint batches."""
     boost_urls = (
         "https://api.dexscreener.com/token-boosts/top/v1",
+        "https://api.dexscreener.com/token-profiles/latest/v1",
         "https://api.dexscreener.com/token-boosts/latest/v1",
     )
     candidate_mints: list[str] = []
@@ -79,20 +80,25 @@ def _harvest_dexscreener_boosts(
                 continue
             seen_mints.add(mint)
             candidate_mints.append(mint)
-            if len(candidate_mints) >= 30:
+            if len(candidate_mints) >= 60:
                 break
-        if len(candidate_mints) >= 30:
+        if len(candidate_mints) >= 60:
             break
 
     if not candidate_mints:
         return
 
-    try:
-        pairs = fetch_fn(f"https://api.dexscreener.com/tokens/v1/solana/{','.join(candidate_mints)}")
-    except Exception as exc:
-        errors.append(str(exc))
-        return
-    if not isinstance(pairs, list):
+    pairs: list[dict[str, Any]] = []
+    for idx in range(0, len(candidate_mints), 30):
+        chunk = candidate_mints[idx : idx + 30]
+        try:
+            batch = fetch_fn(f"https://api.dexscreener.com/tokens/v1/solana/{','.join(chunk)}")
+        except Exception as exc:
+            errors.append(str(exc))
+            continue
+        if isinstance(batch, list):
+            pairs.extend(p for p in batch if isinstance(p, dict))
+    if not pairs:
         return
 
     for pair in pairs:

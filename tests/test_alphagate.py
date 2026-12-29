@@ -2513,6 +2513,101 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertEqual(res_owner["action"], "owner_snipe")
         self.assertGreaterEqual(res_owner["sent_count"], 1)
 
+    def test_43_llms_txt_pure_v2_svm_header_cashtag_sanitize_partner_filter_and_wave(self) -> None:
+        from alphagate.config import build_partner_trade_links
+        from alphagate.growth_jobs import format_x_sniper_reply_card, run_automated_radar_wave
+        from alphagate.social_autopost import SocialAutoPoster, format_x_spotlight_post
+
+        # 1. /llms.txt and /.well-known/llms.txt return 200 with x402 & MCP discovery info
+        for p in ("/llms.txt", "/.well-known/llms.txt"):
+            st, hdrs, raw = self._req(p)
+            self.assertEqual(st, 200)
+            txt = raw.decode("utf-8")
+            self.assertIn("/api/pro/dossier", txt)
+            self.assertIn("/api/pro/clmm-range", txt)
+            self.assertIn("/mcp", txt)
+
+        # 2. PAYMENT-REQUIRED header filters to pure feePayer-backed SVM accepts (len 1), body preserves 2 accepts
+        st402, hdrs402, raw402 = self._req("/api/pro/dossier?token=BONK")
+        self.assertEqual(st402, 402)
+        hdr_obj = json.loads(base64.b64decode(hdrs402["payment-required"]).decode("utf-8"))
+        self.assertEqual(len(hdr_obj["accepts"]), 1)
+        self.assertTrue(bool((hdr_obj["accepts"][0].get("extra") or {}).get("feePayer")))
+        self.assertEqual(hdr_obj["accepts"][0]["asset"], self.settings.usdc_mint)
+        body_obj = json.loads(raw402)
+        self.assertEqual(len(body_obj["accepts"]), 2)
+
+        # /.well-known/x402.json exposes llmsTxtUrl & pure facilitator accepts in endpoints
+        st_x, _, raw_x = self._req("/.well-known/x402.json")
+        self.assertEqual(st_x, 200)
+        x_man = json.loads(raw_x)
+        self.assertTrue(x_man["llmsTxtUrl"].endswith("/llms.txt"))
+        self.assertEqual(len(x_man["endpoints"][0]["accepts"]), 1)
+
+        # 3. Leading-$ token symbols never produce $$ double cashtags
+        rep_dollar = {
+            "symbol": "$1PILLY",
+            "mint": TRAP_MINT,
+            "safety_score": 45,
+            "swap_guard": "WARN",
+            "tvl_usd": 25000.0,
+            "volume_24h_usd": 450000.0,
+            "top10_whales_pct": 18.0,
+            "est_exit_slippage_bps": 1800,
+            "risk_flag_keys": ["burner_cluster_suspected"],
+        }
+        x_post_txt = format_x_spotlight_post(rep_dollar, self.settings.public_base_url)
+        sniper_txt = format_x_sniper_reply_card(rep_dollar)
+        self.assertIn("$1PILLY", x_post_txt)
+        self.assertNotIn("$$1PILLY", x_post_txt)
+        self.assertIn("$1PILLY", sniper_txt)
+        self.assertNotIn("$$1PILLY", sniper_txt)
+
+        # 4. build_partner_trade_links reports configured map accurately
+        self.settings.gmgn_ref_code = "kuRAWlRb"
+        self.settings.trojan_ref_code = ""
+        self.settings.bullx_ref_code = ""
+        self.settings.axiom_ref_code = ""
+        pl = build_partner_trade_links(self.settings, TRAP_MINT)
+        self.assertEqual(
+            pl["configured"],
+            {"gmgn": True, "trojan": False, "bullx": False, "axiom": False},
+        )
+
+        # 5. run_automated_radar_wave publishes multi-coin wave without duplicates
+        wave_posts: list[str] = []
+        poster = SocialAutoPoster(
+            self.settings,
+            self.store,
+            self.engines,
+            x_poster_fn=lambda txt: (wave_posts.append(txt) or True),
+        )
+        self.store.cache_delete(f"autoposted:{TRAP_MINT}")
+        self.store.cache_delete(f"autoposted:{KNOWN_TOKENS['BONK']['mint']}")
+        self.store.cache_delete("autoposted_sym:RUGX")
+        self.store.cache_delete("autoposted_sym:BONK")
+        orig_pick = self.engines.pick_spotlight_tokens
+        try:
+            self.engines.pick_spotlight_tokens = lambda limit=18: [  # type: ignore[assignment]
+                {"mint": TRAP_MINT, "symbol": "RUGX", "name": "Rug Trap", "is_new_pool": True, "volume_24h_usd": 480_000.0},
+                {"mint": KNOWN_TOKENS["BONK"]["mint"], "symbol": "BONK", "name": "Bonk", "is_new_pool": True, "volume_24h_usd": 9_500_000.0},
+            ]
+            w_res = run_automated_radar_wave(
+                self.settings,
+                self.store,
+                self.engines,
+                poster,
+                count=2,
+                pause_sec=0.0,
+                harvest_fn=lambda: {"harvested": 2},
+                indexnow_fn=lambda: {"ok": True, "submitted_urls": 9},
+            )
+        finally:
+            self.engines.pick_spotlight_tokens = orig_pick  # type: ignore[assignment]
+        self.assertTrue(w_res["ok"])
+        self.assertEqual(w_res["posted_count"], 2)
+        self.assertEqual(len({it["mint"] for it in w_res["items"]}), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

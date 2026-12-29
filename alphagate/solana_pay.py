@@ -864,13 +864,17 @@ def encode_x402_header_b64(payload: dict[str, Any]) -> str:
 
 
 def build_x402_v2_header_payload(challenge: dict[str, Any]) -> dict[str, Any]:
-    """Return a pure x402 V2 PAYMENT-REQUIRED header object without legacy V1 fields in accepts[]."""
+    """Return a pure x402 V2 PAYMENT-REQUIRED header object (SVM facilitator-backed options only)."""
     v1_only = {"maxAmountRequired", "resource", "description", "mimeType"}
-    clean_accepts = [
-        {k: v for k, v in item.items() if k not in v1_only}
-        for item in (challenge.get("accepts") or [])
-        if isinstance(item, dict)
+    raw_accepts = [it for it in (challenge.get("accepts") or []) if isinstance(it, dict)]
+    fac_accepts = [
+        it
+        for it in raw_accepts
+        if not str(it.get("network") or "").startswith("solana:")
+        or bool((it.get("extra") or {}).get("feePayer"))
     ]
+    chosen = fac_accepts or raw_accepts
+    clean_accepts = [{k: v for k, v in item.items() if k not in v1_only} for item in chosen]
     return {**challenge, "accepts": clean_accepts}
 
 

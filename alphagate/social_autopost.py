@@ -175,21 +175,21 @@ def build_radar_monetization_links(mint_or_sym: str, lang: str, base_url: str) -
 def format_x_radar_links_reply(rep: dict[str, Any], base_url: str) -> str:
     """Format a 1st-floor X self-reply attaching 50 bps Jupiter Safe Swap Blink + $0.02 Deep Dossier links."""
     guard = str(rep.get("swap_guard") or "WARN")
-    sym = str(rep.get("symbol") or "TOKEN").strip()
+    sym = str(rep.get("symbol") or "TOKEN").strip().lstrip("$") or "TOKEN"
     mint = str(rep.get("mint") or "").strip()
     links = build_radar_monetization_links(mint or sym, "en", base_url)
     if guard == "BLOCK":
         return (
             f"🚨 ${sym} flagged HIGH RISK — Safe Buy Blink disabled.\n\n"
-            f"🔓 $0.02 Helius Insider Bundle & Exit Dossier (0 SOL gas):\n"
+            f"🕵️ Expose hidden ${sym} insider bundle wallets & $500–$10K net exit table ($0.02 · 0 SOL gas):\n"
             f"{links['dossier_unlock_url']}\n\n"
             f"NFA / DYOR"
         )
     return (
+        f"🕵️ Expose hidden ${sym} insider bundle wallets & $500–$10K net exit table ($0.02 · 0 SOL gas):\n"
+        f"{links['dossier_unlock_url']}\n\n"
         f"⚡ 1-Click ${sym} Safe Swap Blink (0.5% Jupiter fee):\n"
-        f"{links['blink_dial_url']}\n\n"
-        f"🔓 $0.02 Helius Insider & Exit Dossier (0 SOL gas):\n"
-        f"{links['dossier_unlock_url']}"
+        f"{links['blink_dial_url']}"
     )
 
 
@@ -197,7 +197,7 @@ def format_x_spotlight_post(rep: dict[str, Any], base_url: str, include_links: b
     """Format a clean trilingual (EN + 繁中 + KR) X post with optional inline Blink + $0.02 Dossier links."""
     guard = str(rep.get("swap_guard") or "WARN")
     emoji = "🟢" if guard == "ALLOW" else ("⚠️" if guard == "WARN" else "🚨")
-    sym = str(rep.get("symbol") or "TOKEN").strip()
+    sym = str(rep.get("symbol") or "TOKEN").strip().lstrip("$") or "TOKEN"
     mint = str(rep.get("mint") or "").strip()
     score = int(rep.get("safety_score") or 0)
     mint_ok = "✅" if not rep.get("mint_authority") else "⚠️"
@@ -252,7 +252,7 @@ def format_tg_channel_post(rep: dict[str, Any], base_url: str) -> tuple[str, dic
     """Build rich trilingual (EN/繁/KR) Telegram channel alert card with 50 bps Blink + $0.02 Dossier buttons."""
     guard = str(rep.get("swap_guard") or "WARN")
     emoji = "🟢" if guard == "ALLOW" else ("⚠️" if guard == "WARN" else "🚨")
-    sym = str(rep.get("symbol") or "TOKEN").strip()
+    sym = str(rep.get("symbol") or "TOKEN").strip().lstrip("$") or "TOKEN"
     name = str(rep.get("name") or sym).strip()
     mint = str(rep.get("mint") or "").strip()
     score = int(rep.get("safety_score") or 0)
@@ -738,13 +738,14 @@ class SocialAutoPoster:
         if not self.enabled:
             return {"posted": False, "reason": "disabled"}
 
-        candidates = self.engines.pick_spotlight_tokens(limit=12)
+        candidates = self.engines.pick_spotlight_tokens(limit=18)
         verified_pool: list[tuple[tuple[int, float], dict[str, Any], dict[str, Any]]] = []
         audited = 0
         juicy_flags = {
             "copycat_impersonator",
             "shared_funder_cluster",
             "burner_cluster_suspected",
+            "bundler_launcher_detected",
             "permanent_delegate",
             "transfer_fee",
             "whale_concentration_high",
@@ -753,14 +754,15 @@ class SocialAutoPoster:
         }
         for item in candidates:
             mint = str(item.get("mint") or "").strip()
-            if not mint:
+            if not mint or mint == "So11111111111111111111111111111111111111112":
                 continue
-            sym_key = str(item.get("symbol") or "").strip().upper()
+            sym_key = str(item.get("symbol") or "").strip().lstrip("$").upper()
             if self.store.cache_get(f"autoposted:{mint}"):
                 continue
             if sym_key and self.store.cache_get(f"autoposted_sym:{sym_key}"):
                 continue
-            if audited >= 5:
+            max_audit = 10 if (item.get("is_new_pool") or item.get("is_boosted")) else 5
+            if audited >= max_audit:
                 break
             audited += 1
             try:

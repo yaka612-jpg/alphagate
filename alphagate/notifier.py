@@ -45,6 +45,7 @@ _BOT_UA_TOKENS = (
     "mj12bot",
     "dotbot",
     "headlesschrome",
+    "x402lint",
     "crawler",
     "spider",
 )

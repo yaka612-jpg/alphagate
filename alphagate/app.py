@@ -270,6 +270,34 @@ def make_handler(app: AlphaGateApp):
                 self._send_bytes(200, txt.encode("utf-8"), "text/plain; charset=utf-8")
                 return
 
+            if path in ("/llms.txt", "/.well-known/llms.txt"):
+                s = app.settings
+                base = s.public_base_url.rstrip("/")
+                llms_doc = (
+                    "# AlphaGate — Solana Token-2022 Risk Guard & x402 V2 Forensics API\n\n"
+                    "> 8-language Solana Token-2022 trap audit, Helius insider bundle forensics, "
+                    "live 4-tier Jupiter exit slippage ladder, and CLMM LP range optimizer.\n\n"
+                    "## x402 V2 Gasless Paid Endpoints (PayAI Facilitator · Solana Mainnet)\n"
+                    f"- Network: `{s.x402_caip2_network}`\n"
+                    f"- Facilitator: `{s.x402_facilitator_url}` (0 SOL gas for payers via USDC)\n"
+                    f"- Asset: `{s.usdc_mint}` (USDC)\n"
+                    f"- PayTo: `{s.effective_merchant_wallet}`\n"
+                    f"- `GET {base}/api/pro/dossier?token=<MINT>&lang=en` — "
+                    f"${s.x402_price_dossier_usdc:.2f} USDC: Full Token-2022 audit, non-LP Top-10 holders, "
+                    "Helius shared-funder insider bundle trace, and live $500-$10K Jupiter exit ladder.\n"
+                    f"- `GET {base}/api/pro/clmm-range?token=SOL&capital_usd=2000&lang=en` — "
+                    f"${s.x402_price_alpha_usdc:.2f} USDC: 7-width CLMM optimal LP range & 7-day survival frontier.\n\n"
+                    "## Free Discovery & Agent Endpoints\n"
+                    f"- `GET {base}/api/free/quick-audit?token=<MINT>&lang=en` — Free 6-point Solana safety preview.\n"
+                    f"- `POST {base}/mcp` — MCP JSON-RPC 2.0 server (3 free tools + 2 x402 paid tools).\n"
+                    f"- `GET {base}/.well-known/x402.json` — x402 V2 discovery manifest.\n"
+                    f"- `GET {base}/openapi.json` — OpenAPI 3.1.0 schema.\n"
+                    f"- `GET {base}/.well-known/mcp.json` — MCP manifest.\n"
+                    f"- `GET {base}/actions.json` — Solana Actions (Blinks) manifest.\n"
+                )
+                self._send_bytes(200, llms_doc.encode("utf-8"), "text/plain; charset=utf-8")
+                return
+
             idx_key = get_indexnow_key(app.settings)
             if path == f"/{idx_key}.txt":
                 self._send_bytes(200, idx_key.encode("ascii"), "text/plain; charset=utf-8")
@@ -326,11 +354,12 @@ def make_handler(app: AlphaGateApp):
                         "payTo": s.effective_merchant_wallet,
                         "languages": list(SUPPORTED_LANGS),
                         "endpoints": [
-                            {"path": "/api/pro/dossier", "method": "GET", "priceUsdc": s.x402_price_dossier_usdc, "description": "Full Token-2022, LP-vs-EOA whale, Helius funder bundle & 4-tier Jupiter exit audit", "accepts": dos_chal["accepts"]},
-                            {"path": "/api/pro/clmm-range", "method": "GET", "priceUsdc": s.x402_price_alpha_usdc, "description": "7-width CLMM optimal LP range & 7d survival frontier", "accepts": clmm_chal["accepts"]},
+                            {"path": "/api/pro/dossier", "method": "GET", "priceUsdc": s.x402_price_dossier_usdc, "description": "Full Token-2022, LP-vs-EOA whale, Helius funder bundle & 4-tier Jupiter exit audit", "accepts": build_x402_v2_header_payload(dos_chal)["accepts"]},
+                            {"path": "/api/pro/clmm-range", "method": "GET", "priceUsdc": s.x402_price_alpha_usdc, "description": "7-width CLMM optimal LP range & 7d survival frontier", "accepts": build_x402_v2_header_payload(clmm_chal)["accepts"]},
                         ],
                         "resources": [dos_chal, clmm_chal],
                         "openapiUrl": f"{s.public_base_url}/openapi.json",
+                        "llmsTxtUrl": f"{s.public_base_url}/llms.txt",
                         "mcpEndpoint": f"{s.public_base_url}/mcp",
                     },
                 )

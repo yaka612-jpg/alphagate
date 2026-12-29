@@ -10,6 +10,7 @@
   let activeWallet = null;
   let activeTokenMint = "";
   let spotlightList = [];
+  let autoUnlockTriggered = false;
 
   const $ = (id) => document.getElementById(id);
 
@@ -115,6 +116,14 @@
       new URLSearchParams(extraParams).forEach((v, k) => u.searchParams.set(k, v));
     }
     return `https://metamask.app.link/dapp/${u.host}${u.pathname}${u.search}`;
+  }
+
+  function currentDeepLinkExtra(more = "") {
+    const out = new URLSearchParams(more || "");
+    if (params.get("unlock") === "1") out.set("unlock", "1");
+    if (params.get("setup_wsol") === "1") out.set("setup_wsol", "1");
+    if (params.get("api") === "1") out.set("api", "1");
+    return out.toString();
   }
 
   function copyByLang(map) {
@@ -422,7 +431,7 @@
         detected: false,
         kind: "deeplink",
         async connect() {
-          window.location.href = buildPhantomDeepLink(activeTokenMint || "");
+          window.location.href = buildPhantomDeepLink(activeTokenMint || "", currentDeepLinkExtra());
           return "";
         },
       });
@@ -512,7 +521,7 @@
     });
 
     if (mobPills) {
-      const extra = params.get("setup_wsol") === "1" ? "setup_wsol=1" : (params.get("api") === "1" ? "api=1" : "");
+      const extra = currentDeepLinkExtra();
       mobPills.innerHTML = `
         <a class="mini-pill" href="${esc(buildMetaMaskDeepLink(activeTokenMint || "", extra))}">🦊 MetaMask App</a>
         <a class="mini-pill" href="${esc(buildPhantomDeepLink(activeTokenMint || "", extra))}">👻 Phantom App</a>
@@ -746,7 +755,7 @@
     function buildXSafetyCard() {
       const c = buildShareCtx();
       const renderX = (symDisp, noteDisp, sep) => {
-        const symClean = String(symDisp || "TOKEN").trim();
+        const symClean = String(symDisp || "TOKEN").trim().replace(/^\$+/, "") || "TOKEN";
         if (currentLang === "zh-TW") {
           return [
             `${c.emoji} $${symClean}｜Solana 鏈上體檢 ${data.safety_score}/100 [${c.shortVerdict}]`,
@@ -999,10 +1008,13 @@
           ko: `🔍 대량 매수 전 최종 점검: $${unlockUsdc} (PayAI 가스비 0)로 상위 보유자 동일 자금원 번들 여부와 $500~$10K 실매도 수령액을 확인하세요.`,
           en: `🔍 Sizing up a trade? Unlock for $${unlockUsdc} (0 SOL gas via PayAI) to verify if Top-10 wallets share a hidden funder + live Jupiter $500 / $2K / $5K / $10K net exit ladder.`,
         });
+    const burnerCnt = Number(data.burner_whale_count || 0);
+    const burnerTeaseZh = burnerCnt > 0 ? `偵測到 ${burnerCnt} 個低餘額分倉錢包` : (top10Num != null ? `真實大戶佔比 ${top10Num.toFixed(1)}%` : "Top-10 持倉");
+    const burnerTeaseEn = burnerCnt > 0 ? `${burnerCnt} low-SOL burner wallets detected` : (top10Num != null ? `Non-LP Top-10: ${top10Num.toFixed(1)}%` : "Top-10 EOA");
     const dossierPreviewLine = copyByLang({
-      "zh-TW": `${top10Num != null ? `真實大戶佔比 ${top10Num.toFixed(1)}%` : "Top-10 持倉"} · 母錢包來源 <span class="blur-tag">████←████</span> · 賣 $2K→<span class="blur-tag">$█,███</span> | 賣 $10K→<span class="blur-tag">$█,███</span>`,
-      "zh-CN": `${top10Num != null ? `真实大户占比 ${top10Num.toFixed(1)}%` : "Top-10 持仓"} · 母钱包来源 <span class="blur-tag">████←████</span> · 卖 $2K→<span class="blur-tag">$█,███</span> | 卖 $10K→<span class="blur-tag">$█,███</span>`,
-      en: `${top10Num != null ? `Non-LP Top-10: ${top10Num.toFixed(1)}%` : "Top-10 EOA"} · Funder trace <span class="blur-tag">████←████</span> · Sell $2K→<span class="blur-tag">$█,███</span> | $10K→<span class="blur-tag">$█,███</span>`,
+      "zh-TW": `🕵️ ${burnerTeaseZh} · 母錢包溯源 <span class="blur-tag">████←████</span> · 實測賣 $2K→<span class="blur-tag">$█,███</span> | 賣 $10K→<span class="blur-tag">$█,███</span>`,
+      "zh-CN": `🕵️ ${burnerTeaseZh} · 母钱包溯源 <span class="blur-tag">████←████</span> · 实测卖 $2K→<span class="blur-tag">$█,███</span> | 卖 $10K→<span class="blur-tag">$█,███</span>`,
+      en: `🕵️ ${burnerTeaseEn} · Funder trace <span class="blur-tag">████←████</span> · Live Sell $2K→<span class="blur-tag">$█,███</span> | $10K→<span class="blur-tag">$█,███</span>`,
     });
     const unlockSolBtnLbl = copyByLang({
       "zh-TW": `👻 用 SOL 解鎖 (~${unlockSol} SOL)`,
@@ -1011,11 +1023,19 @@
       en: `👻 Unlock with SOL (~${unlockSol} SOL)`,
     });
     const unlockUsdcBtnLbl = copyByLang({
-      "zh-TW": `⚡ 免 Gas 解鎖 (${unlockUsdc} USDC)`,
-      "zh-CN": `⚡ 免 Gas 解锁 (${unlockUsdc} USDC)`,
-      ko: `⚡ 가스비 0 결제 (${unlockUsdc} USDC)`,
-      en: `⚡ ${unlockUsdc} USDC (0 SOL Gas)`,
+      "zh-TW": `⚡ 一鍵免 Gas 解鎖 ($${unlockUsdc} USDC · 0 SOL Gas)`,
+      "zh-CN": `⚡ 一键免 Gas 解锁 ($${unlockUsdc} USDC · 0 SOL Gas)`,
+      ko: `⚡ 가스비 0 원클릭 해제 ($${unlockUsdc} USDC)`,
+      en: `⚡ 1-Click Unlock ($${unlockUsdc} USDC · 0 SOL Gas)`,
     });
+    const mobileUnlockBarHtml = !hasAnyDetectedWallet()
+      ? `
+        <div class="swap-pills" style="margin-top:8px">
+          <a class="btn primary small" href="${esc(buildPhantomDeepLink(data.mint, "unlock=1"))}">👻 ${esc(copyByLang({ "zh-TW": `打開 Phantom App 免 Gas 解鎖 ($${unlockUsdc})`, "zh-CN": `打开 Phantom App 免 Gas 解锁 ($${unlockUsdc})`, en: `Open in Phantom to Unlock ($${unlockUsdc} · 0 Gas)` }))}</a>
+          <a class="btn secondary small" href="${esc(buildSolflareDeepLink(data.mint, "unlock=1"))}">☀️ Solflare App</a>
+        </div>
+      `
+      : "";
 
     const alts = Array.isArray(data.safe_alternatives) ? data.safe_alternatives : [];
     const altHeader = guard !== "ALLOW"
@@ -1134,9 +1154,10 @@
             <div class="muted" style="font-size:0.83rem">${esc(dossierSub)}</div>
             <div class="blur-preview">${dossierPreviewLine}</div>
             <div class="dossier-actions">
-              <button class="btn primary small" id="btn-unlock-sol" type="button">${esc(unlockSolBtnLbl)}</button>
-              <button class="btn secondary small" id="btn-unlock-usdc" type="button">${esc(unlockUsdcBtnLbl)}</button>
+              <button class="btn primary small" id="btn-unlock-usdc" type="button">${esc(unlockUsdcBtnLbl)}</button>
+              <button class="btn secondary small" id="btn-unlock-sol" type="button">${esc(unlockSolBtnLbl)}</button>
             </div>
+            ${mobileUnlockBarHtml}
             <div id="dossier-status" class="muted mt-12 hidden" style="font-size:0.82rem"></div>
           </div>
 
@@ -1413,7 +1434,17 @@
     if ($("btn-unlock-sol")) $("btn-unlock-sol").onclick = () => runMicroUnlock("SOL");
     if ($("btn-unlock-usdc")) $("btn-unlock-usdc").onclick = () => runMicroUnlock("USDC");
     if (params.get("unlock") === "1" && $("dossier-unlock-box")) {
-      setTimeout(() => $("dossier-unlock-box")?.scrollIntoView({ behavior: "smooth", block: "center" }), 250);
+      const alreadyUnlocked = Boolean((() => {
+        try { return sessionStorage.getItem(`ag_dossier:${data.mint}`); } catch (_e) { return ""; }
+      })());
+      if (!alreadyUnlocked) {
+        $("dossier-unlock-box").classList.add("unlock-spotlight");
+        setTimeout(() => $("dossier-unlock-box")?.scrollIntoView({ behavior: "smooth", block: "center" }), 250);
+        if (!autoUnlockTriggered && (params.get("inapp") === "1" || hasAnyDetectedWallet())) {
+          autoUnlockTriggered = true;
+          setTimeout(() => runMicroUnlock("USDC"), 550);
+        }
+      }
     }
 
     // Right-Column Two-Way Buy / Sell Direct Swap Terminal
@@ -1540,24 +1571,25 @@
         </div>
         ${!isBlocked ? (() => {
           const pl = data.partner_links || {};
-          const gmgnHref = pl.gmgn_web_url || `https://gmgn.ai/sol/token/${encodeURIComponent(data.mint)}`;
-          const trojanHref = pl.trojan_tg_url || "https://t.me/solana_trojanbot";
-          const bullxHref = pl.bullx_web_url || `https://neo.bullx.io/terminal?chainId=1399811149&address=${encodeURIComponent(data.mint)}`;
-          const axiomHref = pl.axiom_web_url || `https://axiom.trade/t/${encodeURIComponent(data.mint)}`;
+          const cfg = pl.configured || pl.referral_codes_configured || null;
+          const items = [
+            { key: "gmgn", label: "⚡ GMGN.ai", href: pl.gmgn_web_url || `https://gmgn.ai/sol/token/${encodeURIComponent(data.mint)}` },
+            { key: "trojan", label: "🐴 Trojan Bot", href: pl.trojan_tg_url || "https://t.me/solana_trojanbot" },
+            { key: "bullx", label: "🐂 BullX Neo", href: pl.bullx_web_url || `https://neo.bullx.io/terminal?chainId=1399811149&address=${encodeURIComponent(data.mint)}` },
+            { key: "axiom", label: "💠 Axiom", href: pl.axiom_web_url || `https://axiom.trade/t/${encodeURIComponent(data.mint)}` },
+          ].filter((it) => (cfg ? Boolean(cfg[it.key]) : it.key === "gmgn"));
+          if (!items.length) return "";
           const pTitle = copyByLang({
-            "zh-TW": "⚡ 免連錢包？用你慣用嘅看盤終端／TG Bot 秒買：",
-            "zh-CN": "⚡ 免连钱包？用你惯用的看盘终端／TG Bot 秒买：",
-            ko: "⚡ 지갑 연결 없이 자주 쓰는 터미널/TG 봇으로 거래:",
-            en: "⚡ Prefer zero wallet-connect? Trade in your usual terminal / TG bot:",
+            "zh-TW": "⚡ 免連錢包？用合作看盤終端秒買：",
+            "zh-CN": "⚡ 免连钱包？用合作看盘终端秒买：",
+            ko: "⚡ 지갑 연결 없이 제휴 터미널로 거래:",
+            en: "⚡ Prefer zero wallet-connect? Trade via partner terminal:",
           });
           return `
             <div class="partner-trade-box">
               <div class="partner-trade-title">${esc(pTitle)}</div>
               <div class="partner-btn-grid">
-                <a class="partner-btn" href="${esc(gmgnHref)}" target="_blank" rel="noopener">⚡ GMGN.ai</a>
-                <a class="partner-btn" href="${esc(trojanHref)}" target="_blank" rel="noopener">🐴 Trojan Bot</a>
-                <a class="partner-btn" href="${esc(bullxHref)}" target="_blank" rel="noopener">🐂 BullX Neo</a>
-                <a class="partner-btn" href="${esc(axiomHref)}" target="_blank" rel="noopener">💠 Axiom</a>
+                ${items.map((it) => `<a class="partner-btn" href="${esc(it.href)}" target="_blank" rel="noopener">${esc(it.label)}</a>`).join("")}
               </div>
             </div>
           `;

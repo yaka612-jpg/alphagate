@@ -152,7 +152,7 @@ def format_x_sniper_reply_card(rep: dict[str, Any]) -> str:
     """Format a compact zero-URL, zero-@ on-chain audit reply card so X never hides it as link spam."""
     guard = str(rep.get("swap_guard") or "WARN")
     emoji = "🟢" if guard == "ALLOW" else ("⚠️" if guard == "WARN" else "🚨")
-    sym = str(rep.get("symbol") or "TOKEN").strip()[:12]
+    sym = (str(rep.get("symbol") or "TOKEN").strip().lstrip("$") or "TOKEN")[:12]
     mint = str(rep.get("mint") or "").strip()
     score = int(rep.get("safety_score") or 0)
     mint_ok = "✅" if not rep.get("mint_authority") else "⚠️"
@@ -186,7 +186,7 @@ def build_x_sniper_tg_alert(
 ) -> tuple[str, dict[str, Any], str]:
     """Build owner Telegram sniper card + inline keyboard + pre-filled X Web Intent URL."""
     mint = str(rep.get("mint") or "").strip()
-    sym = str(rep.get("symbol") or "TOKEN").strip()
+    sym = str(rep.get("symbol") or "TOKEN").strip().lstrip("$") or "TOKEN"
     score = int(rep.get("safety_score") or 0)
     guard = str(rep.get("swap_guard") or "WARN")
     vol_s = _fmt_usd(rep.get("volume_24h_usd", 0.0))
@@ -233,7 +233,7 @@ def build_x_cashtag_lead_tg_alert(
 ) -> tuple[str, dict[str, Any], str]:
     """Build 1-tap $TICKER + CA original X post card (0 cold-reply ban risk, $0 API cost) + live CA search link."""
     mint = str(rep.get("mint") or "").strip()
-    sym = str(rep.get("symbol") or "TOKEN").strip()
+    sym = str(rep.get("symbol") or "TOKEN").strip().lstrip("$") or "TOKEN"
     score = int(rep.get("safety_score") or 0)
     guard = str(rep.get("swap_guard") or "WARN")
     vol_s = _fmt_usd(rep.get("volume_24h_usd", 0.0))
@@ -703,4 +703,74 @@ def run_daily_digest_job(
         "today_ips": today_ips,
         "today_scans": today_scans,
         "tg_members": tg_members,
+    }
+
+
+def run_automated_radar_wave(
+    settings: Settings,
+    store: AlphaGateStore,
+    engines: Any,
+    social_autopost: Any,
+    notifier: OwnerTelegramNotifier | None = None,
+    count: int = 3,
+    pause_sec: float = 35.0,
+    harvest_fn: Callable[[], dict[str, Any]] | None = None,
+    indexnow_fn: Callable[[], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Harvest freshest DexScreener/GeckoTerminal coins and publish an N-coin wave to X + TG + IndexNow."""
+    from .trending_seo import harvest_trending_solana_tokens
+
+    want = max(1, min(int(count or 3), 5))
+    try:
+        harvest_res = harvest_fn() if harvest_fn is not None else harvest_trending_solana_tokens(settings, store)
+    except Exception as exc:
+        harvest_res = {"harvested": 0, "error": str(exc)}
+
+    posted_items: list[dict[str, Any]] = []
+    stop_reason = ""
+    for idx in range(want):
+        res = social_autopost.post_next_spotlight()
+        if not res.get("posted"):
+            stop_reason = str(res.get("reason") or "no_candidate")
+            break
+        x_info = res.get("x_info") if isinstance(res.get("x_info"), dict) else {}
+        tid = str(x_info.get("tweet_id") or "").strip()
+        sym = str(res.get("symbol") or "TOKEN").strip().lstrip("$") or "TOKEN"
+        posted_items.append(
+            {
+                "symbol": sym,
+                "mint": str(res.get("mint") or ""),
+                "x_ok": bool(res.get("x_ok")),
+                "x_reply_ok": bool(res.get("x_reply_ok")),
+                "tg_ok": bool(res.get("tg_ok")),
+                "tweet_id": tid,
+                "tweet_url": f"https://x.com/AlphaGateSol/status/{tid}" if tid else "",
+                "x_error": x_info.get("error"),
+            }
+        )
+        if idx < want - 1 and float(pause_sec or 0.0) > 0:
+            time.sleep(float(pause_sec))
+
+    try:
+        idx_res = indexnow_fn() if indexnow_fn is not None else submit_indexnow_batch(settings, store)
+    except Exception as exc:
+        idx_res = {"ok": False, "error": str(exc)}
+
+    if notifier is not None and posted_items:
+        lines = [f"🚀 [AlphaGate 自動導流波次完成] 已連發 {len(posted_items)} 隻熱門新幣至 @AlphaGateSol & @AlphaGateAlerts:"]
+        for it in posted_items:
+            x_tag = "✅X" if it["x_ok"] else "⚠️X"
+            r_tag = "+1樓連結" if it["x_reply_ok"] else ""
+            t_tag = "✅TG" if it["tg_ok"] else "⚠️TG"
+            url_part = f"\n   {it['tweet_url']}" if it["tweet_url"] else ""
+            lines.append(f"• ${it['symbol']} ({x_tag}{r_tag} · {t_tag}){url_part}")
+        notifier.send_direct("\n".join(lines))
+
+    return {
+        "ok": True,
+        "posted_count": len(posted_items),
+        "harvested": int(harvest_res.get("harvested") or 0) if isinstance(harvest_res, dict) else 0,
+        "indexnow": idx_res,
+        "stop_reason": stop_reason,
+        "items": posted_items,
     }

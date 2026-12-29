@@ -456,3 +456,13 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.83rem; user
   color: #7dd3fc;
   border: 1px solid rgba(56, 189, 248, 0.35);
 }
+
+.dossier-box.unlock-spotlight {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.45), 0 0 24px rgba(16, 185, 129, 0.22);
+  animation: ag-unlock-pulse 1.8s ease-in-out 3;
+}
+@keyframes ag-unlock-pulse {
+  0%, 100% { box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.45), 0 0 22px rgba(16, 185, 129, 0.2); }
+  50% { box-shadow: 0 0 0 4px rgba(52, 211, 153, 0.72), 0 0 34px rgba(16, 185, 129, 0.38); }
+}

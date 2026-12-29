@@ -209,18 +209,20 @@ def build_partner_trade_links(
         f"https://neo.bullx.io/terminal?chainId=1399811149&address={clean_mint}"
         + (f"&r={bullx_ref}" if bullx_ref else "")
     )
+    cfg_map = {
+        "gmgn": bool(gmgn_ref),
+        "trojan": bool(trojan_ref),
+        "axiom": bool(axiom_ref),
+        "bullx": bool(bullx_ref),
+    }
     return {
         "gmgn_web_url": gmgn_web,
         "gmgn_tg_url": gmgn_tg,
         "trojan_tg_url": trojan_tg,
         "axiom_web_url": axiom_web,
         "bullx_web_url": bullx_web,
-        "referral_codes_configured": {
-            "gmgn": bool(gmgn_ref),
-            "trojan": bool(trojan_ref),
-            "axiom": bool(axiom_ref),
-            "bullx": bool(bullx_ref),
-        },
+        "configured": dict(cfg_map),
+        "referral_codes_configured": cfg_map,
     }
 
 
