@@ -15,12 +15,18 @@ def render_seo_token_report_html(
     preview: dict[str, Any],
     lang: str,
     base_url: str,
+    url_token: str | None = None,
 ) -> str:
     """Render a fast, zero-JS-required, Google-indexable localized token safety & swap page."""
     norm = resolve_lang(query_lang=lang)
     ui = UI_STRINGS[norm]
     base = base_url.rstrip("/")
-    symbol = str(preview.get("symbol") or "TOKEN")
+    raw_symbol = str(preview.get("symbol") or "TOKEN").strip()
+    symbol = raw_symbol.lstrip("$").strip() or "TOKEN"
+    slug_raw = (url_token if url_token is not None else symbol).strip()
+    slug_raw = slug_raw.lstrip("$").strip() or symbol
+    url_slug = urllib.parse.quote(slug_raw, safe="._-")
+    home_href = "/" if norm == "en" else f"/{norm}"
     mint = str(preview.get("mint") or "")
     score = int(preview.get("safety_score") or 0)
     guard = str(preview.get("swap_guard") or "WARN")
@@ -33,11 +39,11 @@ def render_seo_token_report_html(
     summary = html.escape(str(preview.get("localized_summary") or ""))
 
     hreflang_tags = "\n".join(
-        f'  <link rel="alternate" hreflang="{code}" href="{base}/report/{code}/{html.escape(symbol)}" />'
+        f'  <link rel="alternate" hreflang="{code}" href="{base}/report/{code}/{url_slug}" />'
         for code in SUPPORTED_LANGS
     )
     lang_pills = "".join(
-        f'<a class="pill{" active" if code == norm else ""}" href="/report/{code}/{html.escape(symbol)}">'
+        f'<a class="pill{" active" if code == norm else ""}" href="/report/{code}/{url_slug}">'
         f'{LANG_META[code]["flag"]} {LANG_META[code]["label"]}</a>'
         for code in SUPPORTED_LANGS
     )
@@ -86,7 +92,7 @@ def render_seo_token_report_html(
             "@type": "Dataset",
             "name": ui["seo_title_tpl"].format(symbol=symbol),
             "description": ui["seo_desc_tpl"].format(symbol=symbol, score=score, guard=verdict),
-            "url": f"{base}/report/{norm}/{symbol}",
+            "url": f"{base}/report/{norm}/{url_slug}",
             "inLanguage": norm,
             "creator": {"@type": "Organization", "name": "AlphaGate"},
         },
@@ -100,9 +106,9 @@ def render_seo_token_report_html(
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>{title}</title>
   <meta name="description" content="{desc}" />
-  <link rel="canonical" href="{base}/report/{norm}/{html.escape(symbol)}" />
+  <link rel="canonical" href="{base}/report/{norm}/{url_slug}" />
 {hreflang_tags}
-  <link rel="alternate" hreflang="x-default" href="{base}/report/en/{html.escape(symbol)}" />
+  <link rel="alternate" hreflang="x-default" href="{base}/report/en/{url_slug}" />
   <script type="application/ld+json">{json_ld}</script>
   <style>
     body{{margin:0;background:#090d16;color:#e5eefc;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;line-height:1.55}}
@@ -129,7 +135,7 @@ def render_seo_token_report_html(
 <body>
   <div class="wrap">
     <div class="topbar">
-      <a class="brand" href="/{norm}">⚡ AlphaGate</a>
+      <a class="brand" href="{home_href}">⚡ AlphaGate</a>
       <div class="langs">{lang_pills}</div>
     </div>
     <div class="card">
@@ -215,13 +221,22 @@ def render_localized_index_html(template_html: str, lang: str, base_url: str) ->
 def render_sitemap_xml(base_url: str, token_symbols: list[str]) -> str:
     """Generate XML sitemap covering canonical homepages and 8 x N localized token reports."""
     base = base_url.rstrip("/")
+    clean_syms: list[str] = []
+    seen_upper: set[str] = set()
+    for raw in token_symbols:
+        s = str(raw or "").strip().lstrip("$").strip()
+        up = s.upper()
+        if not s or up in seen_upper:
+            continue
+        seen_upper.add(up)
+        clean_syms.append(urllib.parse.quote(s, safe="._-"))
     urls: list[str] = [f"  <url><loc>{base}/</loc><priority>1.0</priority></url>"]
     for lang in SUPPORTED_LANGS:
         if lang != "en":
             urls.append(f"  <url><loc>{base}/{lang}</loc><priority>0.9</priority></url>")
     for lang in SUPPORTED_LANGS:
-        for sym in token_symbols:
-            urls.append(f"  <url><loc>{base}/report/{lang}/{html.escape(sym)}</loc><priority>0.8</priority></url>")
+        for slug in clean_syms:
+            urls.append(f"  <url><loc>{base}/report/{lang}/{slug}</loc><priority>0.8</priority></url>")
     body = "\n".join(urls)
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'

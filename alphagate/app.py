@@ -245,7 +245,12 @@ def make_handler(app: AlphaGateApp):
                                 self.headers.get("User-Agent", ""),
                                 via="SEO 報告頁",
                             )
-                        html_doc = render_seo_token_report_html(preview, lang=lang, base_url=app.settings.public_base_url)
+                        html_doc = render_seo_token_report_html(
+                            preview,
+                            lang=lang,
+                            base_url=app.settings.public_base_url,
+                            url_token=token_q,
+                        )
                         if (preview.get("data_quality") or {}).get("mint_verified"):
                             app.store.cache_set(seo_cache_key, html_doc, ttl_sec=900.0)
                         self._send_bytes(200, html_doc.encode("utf-8"), "text/html; charset=utf-8")

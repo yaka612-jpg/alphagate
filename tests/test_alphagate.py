@@ -2231,6 +2231,31 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertEqual(st_t2, 301)
         self.assertEqual(hdrs_t2.get("location"), "/report/ko/BONK")
 
+        # 5. Leading-$ market symbol (e.g. $WIF) never breaks /report/<lang>/<TOKEN> canonical, hreflang, or brand link
+        from alphagate.seo import render_seo_token_report_html, render_sitemap_xml
+
+        html_wif = render_seo_token_report_html(
+            {
+                "symbol": "$WIF",
+                "name": "dogwifhat",
+                "mint": KNOWN_TOKENS["WIF"]["mint"],
+                "safety_score": 90,
+                "swap_guard": "ALLOW",
+                "tvl_usd": 20_000_000.0,
+                "price_usd": 2.1,
+                "localized_summary": "WIF audit",
+            },
+            lang="en",
+            base_url=base,
+            url_token="WIF",
+        )
+        self.assertIn(f'<link rel="canonical" href="{base}/report/en/WIF" />', html_wif)
+        self.assertIn(f'hreflang="ko" href="{base}/report/ko/WIF"', html_wif)
+        self.assertIn('<a class="brand" href="/">', html_wif)
+        self.assertNotIn("/report/en/$WIF", html_wif)
+        sm_dedup = render_sitemap_xml(base, ["$WIF", "WIF", "BONK"])
+        self.assertEqual(sm_dedup.count("/report/en/WIF<"), 1)
+
     def test_40_split_dead_pool_vs_thin_liquidity_headline_priority_and_sniper_tvl_floor(self) -> None:
         import urllib.parse as _up
         from alphagate.growth_jobs import run_x_sniper_job
