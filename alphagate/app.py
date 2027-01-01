@@ -284,12 +284,22 @@ def make_handler(app: AlphaGateApp):
                         curated.append(sym)
                         seen.add(sym.upper())
                 xml = render_sitemap_xml(app.settings.public_base_url, curated)
-                self._send_bytes(200, xml.encode("utf-8"), "application/xml; charset=utf-8")
+                self._send_bytes(
+                    200,
+                    xml.encode("utf-8"),
+                    "application/xml; charset=utf-8",
+                    extra_headers={"Cache-Control": "public, max-age=300"},
+                )
                 return
 
             if path == "/robots.txt":
                 txt = f"User-agent: *\nAllow: /\nSitemap: {app.settings.public_base_url}/sitemap.xml\n"
-                self._send_bytes(200, txt.encode("utf-8"), "text/plain; charset=utf-8")
+                self._send_bytes(
+                    200,
+                    txt.encode("utf-8"),
+                    "text/plain; charset=utf-8",
+                    extra_headers={"Cache-Control": "public, max-age=300"},
+                )
                 return
 
             if path in ("/llms.txt", "/.well-known/llms.txt"):
