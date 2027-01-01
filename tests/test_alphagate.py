@@ -2647,13 +2647,18 @@ class AlphaGateTestSuite(unittest.TestCase):
         from alphagate.public_tg_bot import format_tg_report_card
         from alphagate.seo import render_seo_token_report_html
 
-        # 1. A2A Agent Card endpoints return 200 with x402 payment metadata and 3 paid skills
+        # 1. A2A v1.0 Agent Card & RFC 9116 security.txt endpoints return 200 with supportedInterfaces & 3 skills
         for p in ("/.well-known/agent-card.json", "/.well-known/agent.json"):
             st, _, raw = self._req(p)
             self.assertEqual(st, 200)
             card = json.loads(raw)
             self.assertEqual(card["payment"]["protocol"], "x402")
             self.assertEqual(len(card["skills"]), 3)
+            self.assertGreaterEqual(len(card.get("supportedInterfaces") or []), 2)
+            self.assertTrue(all("tags" in sk for sk in card["skills"]))
+        st_sec, _, raw_sec = self._req("/.well-known/security.txt")
+        self.assertEqual(st_sec, 200)
+        self.assertIn("Contact:", raw_sec.decode("utf-8"))
 
         # 2. POST /api/pro/batch-audit returns 402 unpaid (0.03 USDC = 30000 raw) and 200 when paid
         st402, hdrs402, _ = self._req("/api/pro/batch-audit", method="POST", body={"tokens": ["BONK", "SOL"]})

@@ -360,7 +360,25 @@ def make_handler(app: AlphaGateApp):
                     self._send_bytes(403, html_fail.encode("utf-8"), "text/html; charset=utf-8")
                 return
 
-            # Standard A2A Agent Card for Autonomous Agent & Bazaar Discovery
+            # RFC 9116 security.txt
+            if path == "/.well-known/security.txt":
+                base = app.settings.public_base_url.rstrip("/")
+                sec_txt = (
+                    "Contact: https://github.com/yaka612-jpg/alphagate/security/advisories\n"
+                    "Contact: https://x.com/AlphaGateSol\n"
+                    "Expires: 2028-01-01T00:00:00.000Z\n"
+                    f"Canonical: {base}/.well-known/security.txt\n"
+                    "Preferred-Languages: en, zh-TW\n"
+                )
+                self._send_bytes(
+                    200,
+                    sec_txt.encode("utf-8"),
+                    "text/plain; charset=utf-8",
+                    extra_headers={"Cache-Control": "public, max-age=86400"},
+                )
+                return
+
+            # Standard A2A v1.0 Agent Card for Autonomous Agent & Bazaar Discovery
             if path in ("/.well-known/agent-card.json", "/.well-known/agent.json"):
                 s = app.settings
                 base = s.public_base_url.rstrip("/")
@@ -371,9 +389,39 @@ def make_handler(app: AlphaGateApp):
                         "description": "Real-time Solana Token-2022 honeypot guard, Helius insider bundle forensics, batch risk scanner, and CLMM LP optimizer with x402 V2 gasless USDC settlement.",
                         "url": base,
                         "version": "1.1.0",
+                        "protocolVersion": "1.0",
                         "provider": {"organization": "AlphaGate", "url": base},
                         "documentationUrl": f"{base}/llms.txt",
-                        "capabilities": {"streaming": False, "pushNotifications": False, "x402": True, "mcp": True},
+                        "supportedInterfaces": [
+                            {
+                                "url": f"{base}/mcp",
+                                "protocolBinding": "JSONRPC",
+                                "protocolVersion": "1.0",
+                            },
+                            {
+                                "url": f"{base}/api/pro/dossier",
+                                "protocolBinding": "HTTP+JSON",
+                                "protocolVersion": "1.0",
+                            },
+                        ],
+                        "capabilities": {
+                            "streaming": False,
+                            "pushNotifications": False,
+                            "extensions": [
+                                {
+                                    "uri": "https://x402.org/extensions/v2",
+                                    "description": "x402 V2 gasless Solana USDC micropayments via PayAI Facilitator",
+                                    "required": False,
+                                    "params": {
+                                        "network": s.x402_caip2_network,
+                                        "facilitatorUrl": s.x402_facilitator_url,
+                                        "asset": s.usdc_mint,
+                                        "payTo": s.effective_merchant_wallet,
+                                        "manifestUrl": f"{base}/.well-known/x402.json",
+                                    },
+                                }
+                            ],
+                        },
                         "defaultInputModes": ["application/json"],
                         "defaultOutputModes": ["application/json"],
                         "payment": {
@@ -384,36 +432,31 @@ def make_handler(app: AlphaGateApp):
                             "asset": s.usdc_mint,
                             "payTo": s.effective_merchant_wallet,
                         },
-                        "endpoints": {
-                            "mcp": f"{base}/mcp",
-                            "openapi": f"{base}/openapi.json",
-                            "x402Manifest": f"{base}/.well-known/x402.json",
-                            "llmsTxt": f"{base}/llms.txt",
-                        },
                         "skills": [
                             {
                                 "id": "solana_full_trap_dossier",
                                 "name": "Solana Token-2022 & Insider Bundle Forensics Dossier",
                                 "description": "Full Token-2022 audit, non-LP Top-10 whales, Helius shared-funder bundle detection & 4-tier Jupiter exit ladder ($0.02 USDC via x402).",
-                                "endpoint": f"{base}/api/pro/dossier",
-                                "priceUsdc": s.x402_price_dossier_usdc,
+                                "tags": ["solana", "token-2022", "security", "x402", "forensics"],
+                                "examples": ["Audit Solana mint DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263 for insider bundles"],
                             },
                             {
                                 "id": "solana_batch_risk_audit",
                                 "name": "Batch Solana Token Risk Scanner (Up to 10 Tokens)",
                                 "description": "Scan up to 10 Solana token mints in a single $0.03 USDC x402 call ($0.003/token) for sniper bots & autonomous agents.",
-                                "endpoint": f"{base}/api/pro/batch-audit",
-                                "priceUsdc": 0.03,
+                                "tags": ["solana", "batch", "risk-scan", "x402"],
+                                "examples": ["Batch scan BONK, WIF, and JUP safety scores"],
                             },
                             {
                                 "id": "solana_clmm_range_optimizer",
                                 "name": "7-Width CLMM LP Range & Survival Optimizer",
                                 "description": "Computes optimal concentrated liquidity width and 7-day out-of-range survival frontier ($0.01 USDC via x402).",
-                                "endpoint": f"{base}/api/pro/clmm-range",
-                                "priceUsdc": s.x402_price_alpha_usdc,
+                                "tags": ["solana", "clmm", "defi", "lp", "x402"],
+                                "examples": ["Optimize SOL CLMM LP range for $2000 capital"],
                             },
                         ],
                     },
+                    extra_headers={"Cache-Control": "public, max-age=300"},
                 )
                 return
 
