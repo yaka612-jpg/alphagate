@@ -131,7 +131,9 @@ def make_handler(app: AlphaGateApp):
                     "Access-Control-Expose-Headers",
                     "X-Payment-Required, PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-PAYMENT-RESPONSE, X-Action-Version, X-Blockchain-Ids",
                 )
-                self.send_header("Cache-Control", "no-store")
+                has_cc = bool(extra_headers and any(k.lower() == "cache-control" for k in extra_headers))
+                if not has_cc:
+                    self.send_header("Cache-Control", "no-store")
                 if extra_headers:
                     for k, v in extra_headers.items():
                         self.send_header(k, v)
@@ -155,7 +157,12 @@ def make_handler(app: AlphaGateApp):
                 self._send_json(404, {"error": "File not found"})
                 return
             mime, _ = mimetypes.guess_type(str(path))
-            self._send_bytes(200, path.read_bytes(), mime or "application/octet-stream")
+            self._send_bytes(
+                200,
+                path.read_bytes(),
+                mime or "application/octet-stream",
+                extra_headers={"Cache-Control": "public, max-age=300"},
+            )
 
         def do_OPTIONS(self) -> None:
             self.send_response(HTTPStatus.NO_CONTENT)
@@ -231,7 +238,12 @@ def make_handler(app: AlphaGateApp):
                     seo_cache_key = f"seo_html:{lang}:{token_q.upper()}"
                     cached_html = app.store.cache_get(seo_cache_key)
                     if isinstance(cached_html, str) and cached_html:
-                        self._send_bytes(200, cached_html.encode("utf-8"), "text/html; charset=utf-8")
+                        self._send_bytes(
+                            200,
+                            cached_html.encode("utf-8"),
+                            "text/html; charset=utf-8",
+                            extra_headers={"Cache-Control": "public, max-age=300"},
+                        )
                         return
                     try:
                         preview = app.engines.quick_risk_preview(token_q, lang=lang)
@@ -253,7 +265,12 @@ def make_handler(app: AlphaGateApp):
                         )
                         if (preview.get("data_quality") or {}).get("mint_verified"):
                             app.store.cache_set(seo_cache_key, html_doc, ttl_sec=900.0)
-                        self._send_bytes(200, html_doc.encode("utf-8"), "text/html; charset=utf-8")
+                        self._send_bytes(
+                            200,
+                            html_doc.encode("utf-8"),
+                            "text/html; charset=utf-8",
+                            extra_headers={"Cache-Control": "public, max-age=300"},
+                        )
                     except Exception as exc:
                         self._send_json(400, {"error": str(exc)})
                     return
@@ -440,7 +457,12 @@ def make_handler(app: AlphaGateApp):
             if path == "/favicon.ico":
                 fav_p = STATIC_DIR / "favicon.ico"
                 if fav_p.exists() and fav_p.is_file():
-                    self._send_bytes(200, fav_p.read_bytes(), "image/x-icon")
+                    self._send_bytes(
+                        200,
+                        fav_p.read_bytes(),
+                        "image/x-icon",
+                        extra_headers={"Cache-Control": "public, max-age=86400"},
+                    )
                 else:
                     self._send_json(404, {"error": "favicon not found"})
                 return

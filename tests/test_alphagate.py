@@ -2689,6 +2689,79 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertIn("kuRAWlRb_", tg_mk_s)
         self.assertNotIn("Trojan", tg_mk_s)
 
+    def test_45_high_commission_partner_order_x_volume_gate_and_static_cache_headers(self) -> None:
+        from alphagate.seo import render_seo_token_report_html
+        from alphagate.social_autopost import SocialAutoPoster
+
+        # 1. Static assets & /report/* return public cache headers, while /api/* stays no-store
+        st_js, hdr_js, _ = self._req("/static/app.js")
+        self.assertEqual(st_js, 200)
+        self.assertIn("public, max-age=300", hdr_js.get("cache-control", ""))
+        st_rep, hdr_rep, _ = self._req("/report/en/BONK")
+        self.assertEqual(st_rep, 200)
+        self.assertIn("public, max-age=300", hdr_rep.get("cache-control", ""))
+        st_api, hdr_api, _ = self._req("/api/health")
+        self.assertEqual(st_api, 200)
+        self.assertEqual(hdr_api.get("cache-control"), "no-store")
+
+        # 2. Axiom (-10% Fee) and Trojan (-10% Fee) render before GMGN on SEO report pages
+        self.settings.axiom_ref_code = "gate852"
+        self.settings.trojan_ref_code = "yaka852"
+        self.settings.gmgn_ref_code = "kuRAWlRb"
+        rep = self.engines.quick_risk_preview("BONK", lang="en")
+        seo_html = render_seo_token_report_html(rep, "en", self.settings.public_base_url, url_token="BONK")
+        self.assertLess(seo_html.index("Trade on Axiom"), seo_html.index("Snipe on Trojan"))
+        self.assertLess(seo_html.index("Snipe on Trojan"), seo_html.index("Trade on GMGN"))
+
+        # 3. SocialAutoPoster skips X API spend for low-volume (<$25K) tokens while still posting to free TG channel
+        x_posts: list[str] = []
+        tg_posts: list[str] = []
+        self.settings.public_tg_channel_id = "@AlphaGateTest"
+        from alphagate.public_tg_bot import PublicTelegramCheckBot
+
+        tg_bot = PublicTelegramCheckBot(
+            self.settings,
+            self.engines,
+            sender_fn=lambda cid, txt, mk: (tg_posts.append(txt) or True),
+        )
+        low_mint = b58encode(b"\x91" * 32)
+        self.store.cache_set(
+            f"pool:{low_mint}",
+            {
+                "symbol": "TINYVOL",
+                "name": "Tiny Volume",
+                "price_usd": 0.001,
+                "tvl_usd": 10_000.0,
+                "volume_24h_usd": 4_500.0,
+                "buys_24h": 15,
+                "sells_24h": 10,
+                "pool_address": "PoolTiny111",
+                "data_source": "live",
+            },
+            ttl_sec=60.0,
+        )
+        poster = SocialAutoPoster(
+            self.settings,
+            self.store,
+            self.engines,
+            public_tg_bot=tg_bot,
+            x_poster_fn=lambda txt: (x_posts.append(txt) or True),
+        )
+        orig_pick = self.engines.pick_spotlight_tokens
+        try:
+            self.engines.pick_spotlight_tokens = lambda limit=18: [  # type: ignore[assignment]
+                {"mint": low_mint, "symbol": "TINYVOL", "name": "Tiny Volume", "is_new_pool": True, "volume_24h_usd": 4_500.0}
+            ]
+            r_low = poster.post_next_spotlight(min_x_volume_usd=25_000.0)
+        finally:
+            self.engines.pick_spotlight_tokens = orig_pick  # type: ignore[assignment]
+        self.assertTrue(r_low["posted"])
+        self.assertFalse(r_low["x_ok"])
+        self.assertTrue(r_low["x_skipped_low_vol"])
+        self.assertTrue(r_low["tg_ok"])
+        self.assertEqual(len(x_posts), 0)
+        self.assertEqual(len(tg_posts), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

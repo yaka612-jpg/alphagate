@@ -74,10 +74,6 @@ def render_seo_token_report_html(
     plinks = preview.get("partner_links") or {}
     cfg_refs = plinks.get("configured") or plinks.get("referral_codes_configured") or {}
     partner_btns: list[str] = []
-    if cfg_refs.get("gmgn"):
-        partner_btns.append(
-            f'<a class="btn secondary" href="{html.escape(str(plinks.get("gmgn_web_url") or f"https://gmgn.ai/sol/token/{mint}"))}" target="_blank" rel="noopener">⚡ Trade on GMGN</a>'
-        )
     if cfg_refs.get("axiom"):
         partner_btns.append(
             f'<a class="btn secondary" href="{html.escape(str(plinks.get("axiom_web_url") or f"https://axiom.trade/t/{mint}"))}" target="_blank" rel="noopener">💠 Trade on Axiom (-10% Fee)</a>'
@@ -85,6 +81,10 @@ def render_seo_token_report_html(
     if cfg_refs.get("trojan"):
         partner_btns.append(
             f'<a class="btn secondary" href="{html.escape(str(plinks.get("trojan_tg_url") or "https://t.me/solana_trojanbot"))}" target="_blank" rel="noopener">🐴 Snipe on Trojan (-10% Fee)</a>'
+        )
+    if cfg_refs.get("gmgn"):
+        partner_btns.append(
+            f'<a class="btn secondary" href="{html.escape(str(plinks.get("gmgn_web_url") or f"https://gmgn.ai/sol/token/{mint}"))}" target="_blank" rel="noopener">⚡ Trade on GMGN</a>'
         )
     if cfg_refs.get("bullx"):
         partner_btns.append(

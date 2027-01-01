@@ -135,12 +135,12 @@ def format_tg_report_card(
     plinks = partner_links or rep.get("partner_links") or {}
     cfg_refs = plinks.get("configured") or plinks.get("referral_codes_configured") or {}
     partner_row: list[dict[str, str]] = []
-    if cfg_refs.get("gmgn"):
-        partner_row.append({"text": f"⚡ GMGN ({sym})", "url": str(plinks.get("gmgn_web_url") or f"https://gmgn.ai/sol/token/{mint}")})
     if cfg_refs.get("axiom"):
         partner_row.append({"text": "💠 Axiom (-10%)", "url": str(plinks.get("axiom_web_url") or f"https://axiom.trade/t/{mint}")})
     if cfg_refs.get("trojan"):
         partner_row.append({"text": "🐴 Trojan (-10%)", "url": str(plinks.get("trojan_tg_url") or "https://t.me/solana_trojanbot")})
+    if cfg_refs.get("gmgn"):
+        partner_row.append({"text": f"⚡ GMGN ({sym})", "url": str(plinks.get("gmgn_web_url") or f"https://gmgn.ai/sol/token/{mint}")})
     if cfg_refs.get("bullx"):
         partner_row.append({"text": "🐂 BullX (-10%)", "url": str(plinks.get("bullx_web_url") or f"https://neo.bullx.io/terminal?chainId=1399811149&address={mint}")})
 

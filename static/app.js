@@ -1573,17 +1573,17 @@
           const pl = data.partner_links || {};
           const cfg = pl.configured || pl.referral_codes_configured || null;
           const items = [
+            { key: "axiom", label: "💠 Axiom (-10% Fee)", href: pl.axiom_web_url || `https://axiom.trade/t/${encodeURIComponent(data.mint)}` },
+            { key: "trojan", label: "🐴 Trojan (-10% Fee)", href: pl.trojan_tg_url || "https://t.me/solana_trojanbot" },
             { key: "gmgn", label: "⚡ GMGN.ai", href: pl.gmgn_web_url || `https://gmgn.ai/sol/token/${encodeURIComponent(data.mint)}` },
-            { key: "trojan", label: "🐴 Trojan Bot", href: pl.trojan_tg_url || "https://t.me/solana_trojanbot" },
-            { key: "bullx", label: "🐂 BullX Neo", href: pl.bullx_web_url || `https://neo.bullx.io/terminal?chainId=1399811149&address=${encodeURIComponent(data.mint)}` },
-            { key: "axiom", label: "💠 Axiom", href: pl.axiom_web_url || `https://axiom.trade/t/${encodeURIComponent(data.mint)}` },
+            { key: "bullx", label: "🐂 BullX (-10% Fee)", href: pl.bullx_web_url || `https://neo.bullx.io/terminal?chainId=1399811149&address=${encodeURIComponent(data.mint)}` },
           ].filter((it) => (cfg ? Boolean(cfg[it.key]) : it.key === "gmgn"));
           if (!items.length) return "";
           const pTitle = copyByLang({
-            "zh-TW": "⚡ 免連錢包？用合作看盤終端秒買：",
-            "zh-CN": "⚡ 免连钱包？用合作看盘终端秒买：",
-            ko: "⚡ 지갑 연결 없이 제휴 터미널로 거래:",
-            en: "⚡ Prefer zero wallet-connect? Trade via partner terminal:",
+            "zh-TW": "⚡ 免連錢包？用合作終端秒買（享手續費折扣）：",
+            "zh-CN": "⚡ 免连钱包？用合作终端秒买（享手续费折扣）：",
+            ko: "⚡ 지갑 연결 없이 제휴 터미널로 거래 (수수료 할인):",
+            en: "⚡ Prefer zero wallet-connect? Trade via partner terminal (fee discount):",
           });
           return `
             <div class="partner-trade-box">

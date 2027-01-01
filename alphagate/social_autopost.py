@@ -301,12 +301,12 @@ def format_tg_channel_post(rep: dict[str, Any], base_url: str) -> tuple[str, dic
     plinks = rep.get("partner_links") or {}
     cfg_refs = plinks.get("configured") or plinks.get("referral_codes_configured") or {}
     partner_row: list[dict[str, str]] = []
-    if cfg_refs.get("gmgn"):
-        partner_row.append({"text": f"⚡ GMGN 看線買入 ${sym}", "url": str(plinks.get("gmgn_web_url") or f"https://gmgn.ai/sol/token/{mint}")})
     if cfg_refs.get("axiom"):
         partner_row.append({"text": "💠 Axiom (-10% 費)", "url": str(plinks.get("axiom_web_url") or f"https://axiom.trade/t/{mint}")})
     if cfg_refs.get("trojan"):
         partner_row.append({"text": "🐴 Trojan (-10% 費)", "url": str(plinks.get("trojan_tg_url") or "https://t.me/solana_trojanbot")})
+    if cfg_refs.get("gmgn"):
+        partner_row.append({"text": f"⚡ GMGN 看線買入 ${sym}", "url": str(plinks.get("gmgn_web_url") or f"https://gmgn.ai/sol/token/{mint}")})
     if cfg_refs.get("bullx"):
         partner_row.append({"text": "🐂 BullX (-10% 費)", "url": str(plinks.get("bullx_web_url") or f"https://neo.bullx.io/terminal?chainId=1399811149&address={mint}")})
 
@@ -739,7 +739,7 @@ class SocialAutoPoster:
             return ok
         return False
 
-    def post_next_spotlight(self) -> dict[str, Any]:
+    def post_next_spotlight(self, min_x_volume_usd: float = 25_000.0) -> dict[str, Any]:
         if not self.enabled:
             return {"posted": False, "reason": "disabled"}
 
@@ -802,19 +802,24 @@ class SocialAutoPoster:
 
         x_ok = False
         x_reply_ok = False
+        x_skipped_low_vol = False
         tg_ok = False
         parent_x_info: dict[str, Any] = {}
         link_mode = str(getattr(self.settings, "x_radar_link_mode", "bio") or "bio").strip().lower()
         x_text = format_x_spotlight_post(rep, self.settings.public_base_url, include_links=(link_mode == "inline"))
+        chosen_vol = float(rep.get("volume_24h_usd") or 0.0)
         if self.x_enabled:
-            x_ok = self.post_to_x(x_text)
-            parent_x_info = dict(self.last_x_info)
-            if x_ok and link_mode == "reply":
-                parent_tid = str(parent_x_info.get("tweet_id") or "").strip() or None
-                reply_txt = format_x_radar_links_reply(rep, self.settings.public_base_url)
-                x_reply_ok = self.post_to_x(reply_txt, reply_to_tweet_id=parent_tid)
-                if not x_reply_ok and self.last_x_info.get("error"):
-                    parent_x_info["reply_error"] = self.last_x_info.get("error")
+            if chosen_vol < float(min_x_volume_usd or 0.0):
+                x_skipped_low_vol = True
+            else:
+                x_ok = self.post_to_x(x_text)
+                parent_x_info = dict(self.last_x_info)
+                if x_ok and link_mode == "reply":
+                    parent_tid = str(parent_x_info.get("tweet_id") or "").strip() or None
+                    reply_txt = format_x_radar_links_reply(rep, self.settings.public_base_url)
+                    x_reply_ok = self.post_to_x(reply_txt, reply_to_tweet_id=parent_tid)
+                    if not x_reply_ok and self.last_x_info.get("error"):
+                        parent_x_info["reply_error"] = self.last_x_info.get("error")
         if self.tg_channel_enabled and self.public_tg_bot is not None:
             card_text, markup = format_tg_channel_post(rep, base_url=self.settings.public_base_url)
             tg_ok = self.public_tg_bot.send_message(self.settings.public_tg_channel_id, card_text, reply_markup=markup)
@@ -828,6 +833,7 @@ class SocialAutoPoster:
             "mint": mint,
             "x_ok": x_ok,
             "x_reply_ok": x_reply_ok,
+            "x_skipped_low_vol": x_skipped_low_vol,
             "x_info": parent_x_info or dict(self.last_x_info),
             "tg_ok": tg_ok,
             "x_text": x_text,
