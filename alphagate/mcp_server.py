@@ -90,6 +90,26 @@ MCP_TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "alphagate_batch_risk_scan",
+        "description": "[PAID: 0.03 USDC via x402 (PayAI gasless) or 2 API Credits] Batch-audit up to 10 Solana token mints/symbols in 1 single call ($0.003/token) for sniper bots & autonomous AI agents.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "tokens": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "minItems": 1,
+                    "maxItems": 10,
+                    "description": "Up to 10 Solana token symbols or mint addresses",
+                },
+                "lang": {"type": "string", "enum": list(SUPPORTED_LANGS), "default": "en"},
+                "api_key": {"type": "string"},
+                "payment_signature": {"type": "string"},
+            },
+            "required": ["tokens"],
+        },
+    },
 ]
 
 
@@ -437,6 +457,65 @@ def handle_mcp_jsonrpc(
                     else:
                         notifier.notify_mcp_call(name, tok, True, lang, client_ip, user_agent)
                 return {"jsonrpc": "2.0", "id": req_id, "result": {"content": [{"type": "text", "text": json.dumps({"billing": info, "rwa_arbitrage": rwa, "clmm_optimizer": clmm}, indent=2, ensure_ascii=False)}]}}
+
+            if name == "alphagate_batch_risk_scan":
+                raw_toks = args.get("tokens") if isinstance(args.get("tokens"), list) else []
+                toks = [str(t).strip() for t in raw_toks if str(t).strip()][:10]
+                ok, info = authorize_paid_access(
+                    settings, store, rpc_client, req_headers, args,
+                    price_usdc=0.03,
+                    credit_cost=2,
+                    endpoint="/api/pro/batch-audit",
+                    description="Batch Solana Token-2022, whale & slippage risk scan for up to 10 tokens",
+                    lang=lang,
+                    sol_price_usd=engines.get_sol_price_usd(),
+                    facilitator_post_fn=facilitator_post_fn,
+                )
+                if not ok:
+                    if notifier:
+                        has_cred = bool(
+                            extract_api_key(req_headers, args)
+                            or extract_x402_facilitator_payload(req_headers) is not None
+                            or extract_payment_signature(req_headers, args)
+                        )
+                        if has_cred and hasattr(notifier, "notify_payment_failed"):
+                            notifier.notify_payment_failed(
+                                f"MCP:{name} ({len(toks)} tokens)",
+                                0.03,
+                                str(info.get("error") or "Payment verification failed"),
+                                lang,
+                                client_ip,
+                                user_agent,
+                            )
+                        elif hasattr(notifier, "notify_x402_quote_probe"):
+                            notifier.notify_x402_quote_probe(
+                                f"MCP:{name} ({len(toks)} tokens)",
+                                0.03,
+                                lang,
+                                client_ip,
+                                user_agent,
+                            )
+                    return {"jsonrpc": "2.0", "id": req_id, "result": {"isError": True, "content": [{"type": "text", "text": json.dumps(info, indent=2, ensure_ascii=False)}]}}
+                batch_out = []
+                for t in toks:
+                    try:
+                        batch_out.append({"query": t, "ok": True, "audit": engines.quick_risk_preview(t, lang=lang)})
+                    except Exception as exc:
+                        batch_out.append({"query": t, "ok": False, "error": str(exc)})
+                if notifier:
+                    if info.get("auth_mode") in ("x402_usdc", "x402_sol", "x402_facilitator"):
+                        notifier.notify_revenue(
+                            "mcp_x402_batch",
+                            float(info.get("amount_usdc") or 0.03),
+                            str(info.get("payer") or ""),
+                            f"MCP:{name} ({len(toks)} tokens)",
+                            lang,
+                            currency=str(info.get("currency") or "USDC"),
+                            amount_sol=float(info.get("amount_sol") or 0.0),
+                        )
+                    else:
+                        notifier.notify_mcp_call(name, f"{len(toks)} tokens", True, lang, client_ip, user_agent)
+                return {"jsonrpc": "2.0", "id": req_id, "result": {"content": [{"type": "text", "text": json.dumps({"count": len(batch_out), "billing": info, "results": batch_out}, indent=2, ensure_ascii=False)}]}}
 
             if name == "alphagate_polyquant_live_signals":
                 return {

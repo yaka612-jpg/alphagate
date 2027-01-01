@@ -133,8 +133,16 @@ def format_tg_report_card(
         else [{"text": buy_lbl, "url": term_url}, {"text": sell_lbl, "url": term_url}]
     )
     plinks = partner_links or rep.get("partner_links") or {}
-    gmgn_url = str(plinks.get("gmgn_web_url") or f"https://gmgn.ai/sol/token/{mint}")
-    trojan_url = str(plinks.get("trojan_tg_url") or "https://t.me/solana_trojanbot")
+    cfg_refs = plinks.get("configured") or plinks.get("referral_codes_configured") or {}
+    partner_row: list[dict[str, str]] = []
+    if cfg_refs.get("gmgn"):
+        partner_row.append({"text": f"⚡ GMGN ({sym})", "url": str(plinks.get("gmgn_web_url") or f"https://gmgn.ai/sol/token/{mint}")})
+    if cfg_refs.get("axiom"):
+        partner_row.append({"text": "💠 Axiom (-10%)", "url": str(plinks.get("axiom_web_url") or f"https://axiom.trade/t/{mint}")})
+    if cfg_refs.get("trojan"):
+        partner_row.append({"text": "🐴 Trojan (-10%)", "url": str(plinks.get("trojan_tg_url") or "https://t.me/solana_trojanbot")})
+    if cfg_refs.get("bullx"):
+        partner_row.append({"text": "🐂 BullX (-10%)", "url": str(plinks.get("bullx_web_url") or f"https://neo.bullx.io/terminal?chainId=1399811149&address={mint}")})
 
     rows_kb: list[list[dict[str, str]]] = (
         [[{"text": "⚡ Blink Swap (50bps)", "url": blink_dial_url}, {"text": f"👻 Phantom ({sym})", "url": phantom_url}]]
@@ -152,13 +160,9 @@ def format_tg_report_card(
                 }
             ],
         )
-    if guard != "BLOCK":
-        rows_kb.append(
-            [
-                {"text": f"⚡ GMGN ({sym})", "url": gmgn_url},
-                {"text": "🐴 Trojan Bot", "url": trojan_url},
-            ]
-        )
+    if guard != "BLOCK" and partner_row:
+        for i in range(0, len(partner_row), 2):
+            rows_kb.append(partner_row[i : i + 2])
     rows_kb.append(row1)
     if mint and len(f"watch:{mint}") <= 64:
         rows_kb.append([{"text": "🔔 Watch Rug / LP Drop Alert", "callback_data": f"watch:{mint}"}])

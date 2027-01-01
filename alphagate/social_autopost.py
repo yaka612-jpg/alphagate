@@ -299,8 +299,16 @@ def format_tg_channel_post(rep: dict[str, Any], base_url: str) -> tuple[str, dic
         ]
     )
     plinks = rep.get("partner_links") or {}
-    gmgn_url = str(plinks.get("gmgn_web_url") or f"https://gmgn.ai/sol/token/{mint}")
-    trojan_url = str(plinks.get("trojan_tg_url") or "https://t.me/solana_trojanbot")
+    cfg_refs = plinks.get("configured") or plinks.get("referral_codes_configured") or {}
+    partner_row: list[dict[str, str]] = []
+    if cfg_refs.get("gmgn"):
+        partner_row.append({"text": f"⚡ GMGN 看線買入 ${sym}", "url": str(plinks.get("gmgn_web_url") or f"https://gmgn.ai/sol/token/{mint}")})
+    if cfg_refs.get("axiom"):
+        partner_row.append({"text": "💠 Axiom (-10% 費)", "url": str(plinks.get("axiom_web_url") or f"https://axiom.trade/t/{mint}")})
+    if cfg_refs.get("trojan"):
+        partner_row.append({"text": "🐴 Trojan (-10% 費)", "url": str(plinks.get("trojan_tg_url") or "https://t.me/solana_trojanbot")})
+    if cfg_refs.get("bullx"):
+        partner_row.append({"text": "🐂 BullX (-10% 費)", "url": str(plinks.get("bullx_web_url") or f"https://neo.bullx.io/terminal?chainId=1399811149&address={mint}")})
 
     kb_rows: list[list[dict[str, str]]] = []
     if guard != "BLOCK":
@@ -315,13 +323,9 @@ def format_tg_channel_post(rep: dict[str, Any], base_url: str) -> tuple[str, dic
 
     kb_rows.append([{"text": "🔓 $0.02 免 Gas 莊家老鼠倉深度報告 (Dossier)", "url": dossier_url}])
 
-    if guard != "BLOCK":
-        kb_rows.append(
-            [
-                {"text": f"⚡ GMGN 看線買入 ${sym}", "url": gmgn_url},
-                {"text": "🐴 Trojan 秒買", "url": trojan_url},
-            ]
-        )
+    if guard != "BLOCK" and partner_row:
+        for i in range(0, len(partner_row), 2):
+            kb_rows.append(partner_row[i : i + 2])
     kb_rows.append(row1)
     kb_rows.append(
         [

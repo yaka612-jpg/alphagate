@@ -291,10 +291,13 @@ def make_handler(app: AlphaGateApp):
                     f"${s.x402_price_dossier_usdc:.2f} USDC: Full Token-2022 audit, non-LP Top-10 holders, "
                     "Helius shared-funder insider bundle trace, and live $500-$10K Jupiter exit ladder.\n"
                     f"- `GET {base}/api/pro/clmm-range?token=SOL&capital_usd=2000&lang=en` — "
-                    f"${s.x402_price_alpha_usdc:.2f} USDC: 7-width CLMM optimal LP range & 7-day survival frontier.\n\n"
+                    f"${s.x402_price_alpha_usdc:.2f} USDC: 7-width CLMM optimal LP range & 7-day survival frontier.\n"
+                    f"- `POST {base}/api/pro/batch-audit` — "
+                    "$0.03 USDC: Batch Solana Token-2022 & whale risk scan for up to 10 tokens in 1 call ($0.003/token).\n\n"
                     "## Free Discovery & Agent Endpoints\n"
                     f"- `GET {base}/api/free/quick-audit?token=<MINT>&lang=en` — Free 6-point Solana safety preview.\n"
-                    f"- `POST {base}/mcp` — MCP JSON-RPC 2.0 server (3 free tools + 2 x402 paid tools).\n"
+                    f"- `POST {base}/mcp` — MCP JSON-RPC 2.0 server (3 free tools + 3 x402 paid tools).\n"
+                    f"- `GET {base}/.well-known/agent-card.json` — A2A Agent Card.\n"
                     f"- `GET {base}/.well-known/x402.json` — x402 V2 discovery manifest.\n"
                     f"- `GET {base}/openapi.json` — OpenAPI 3.1.0 schema.\n"
                     f"- `GET {base}/.well-known/mcp.json` — MCP manifest.\n"
@@ -330,6 +333,63 @@ def make_handler(app: AlphaGateApp):
                     self._send_bytes(403, html_fail.encode("utf-8"), "text/html; charset=utf-8")
                 return
 
+            # Standard A2A Agent Card for Autonomous Agent & Bazaar Discovery
+            if path in ("/.well-known/agent-card.json", "/.well-known/agent.json"):
+                s = app.settings
+                base = s.public_base_url.rstrip("/")
+                self._send_json(
+                    200,
+                    {
+                        "name": "AlphaGate Solana Risk & x402 Forensics Agent",
+                        "description": "Real-time Solana Token-2022 honeypot guard, Helius insider bundle forensics, batch risk scanner, and CLMM LP optimizer with x402 V2 gasless USDC settlement.",
+                        "url": base,
+                        "version": "1.1.0",
+                        "provider": {"organization": "AlphaGate", "url": base},
+                        "documentationUrl": f"{base}/llms.txt",
+                        "capabilities": {"streaming": False, "pushNotifications": False, "x402": True, "mcp": True},
+                        "defaultInputModes": ["application/json"],
+                        "defaultOutputModes": ["application/json"],
+                        "payment": {
+                            "protocol": "x402",
+                            "x402Version": 2,
+                            "network": s.x402_caip2_network,
+                            "facilitatorUrl": s.x402_facilitator_url,
+                            "asset": s.usdc_mint,
+                            "payTo": s.effective_merchant_wallet,
+                        },
+                        "endpoints": {
+                            "mcp": f"{base}/mcp",
+                            "openapi": f"{base}/openapi.json",
+                            "x402Manifest": f"{base}/.well-known/x402.json",
+                            "llmsTxt": f"{base}/llms.txt",
+                        },
+                        "skills": [
+                            {
+                                "id": "solana_full_trap_dossier",
+                                "name": "Solana Token-2022 & Insider Bundle Forensics Dossier",
+                                "description": "Full Token-2022 audit, non-LP Top-10 whales, Helius shared-funder bundle detection & 4-tier Jupiter exit ladder ($0.02 USDC via x402).",
+                                "endpoint": f"{base}/api/pro/dossier",
+                                "priceUsdc": s.x402_price_dossier_usdc,
+                            },
+                            {
+                                "id": "solana_batch_risk_audit",
+                                "name": "Batch Solana Token Risk Scanner (Up to 10 Tokens)",
+                                "description": "Scan up to 10 Solana token mints in a single $0.03 USDC x402 call ($0.003/token) for sniper bots & autonomous agents.",
+                                "endpoint": f"{base}/api/pro/batch-audit",
+                                "priceUsdc": 0.03,
+                            },
+                            {
+                                "id": "solana_clmm_range_optimizer",
+                                "name": "7-Width CLMM LP Range & Survival Optimizer",
+                                "description": "Computes optimal concentrated liquidity width and 7-day out-of-range survival frontier ($0.01 USDC via x402).",
+                                "endpoint": f"{base}/api/pro/clmm-range",
+                                "priceUsdc": s.x402_price_alpha_usdc,
+                            },
+                        ],
+                    },
+                )
+                return
+
             # Standard x402 Bazaar & MCP Discovery Manifests
             if path in ("/.well-known/x402.json", "/.well-known/x402", "/discovery/resources"):
                 s = app.settings
@@ -344,12 +404,17 @@ def make_handler(app: AlphaGateApp):
                     "7-width CLMM optimal LP range & 7d survival frontier",
                     sol_price_usd=sol_px,
                 )
+                batch_chal = build_x402_challenge(
+                    s, "/api/pro/batch-audit", 0.03,
+                    "Batch Solana Token-2022, whale & slippage risk scan for up to 10 tokens ($0.003/token)",
+                    sol_price_usd=sol_px,
+                )
                 self._send_json(
                     200,
                     {
                         "x402Version": 2,
                         "service": "AlphaGate",
-                        "description": "8-Language Solana Token-2022 Risk Guard, Helius Insider Bundle Forensics, 24/7 RWA Parity & CLMM Optimizer",
+                        "description": "8-Language Solana Token-2022 Risk Guard, Helius Insider Bundle Forensics, Batch Token Scanner & CLMM Optimizer",
                         "network": s.x402_caip2_network,
                         "legacyNetwork": s.x402_network,
                         "facilitatorUrl": s.x402_facilitator_url,
@@ -361,9 +426,11 @@ def make_handler(app: AlphaGateApp):
                         "endpoints": [
                             {"path": "/api/pro/dossier", "method": "GET", "priceUsdc": s.x402_price_dossier_usdc, "description": "Full Token-2022, LP-vs-EOA whale, Helius funder bundle & 4-tier Jupiter exit audit", "accepts": build_x402_v2_header_payload(dos_chal)["accepts"]},
                             {"path": "/api/pro/clmm-range", "method": "GET", "priceUsdc": s.x402_price_alpha_usdc, "description": "7-width CLMM optimal LP range & 7d survival frontier", "accepts": build_x402_v2_header_payload(clmm_chal)["accepts"]},
+                            {"path": "/api/pro/batch-audit", "method": "POST", "priceUsdc": 0.03, "description": "Batch Solana risk audit for up to 10 tokens in 1 call ($0.003/token)", "accepts": build_x402_v2_header_payload(batch_chal)["accepts"]},
                         ],
-                        "resources": [dos_chal, clmm_chal],
+                        "resources": [dos_chal, clmm_chal, batch_chal],
                         "openapiUrl": f"{s.public_base_url}/openapi.json",
+                        "agentCardUrl": f"{s.public_base_url}/.well-known/agent-card.json",
                         "llmsTxtUrl": f"{s.public_base_url}/llms.txt",
                         "mcpEndpoint": f"{s.public_base_url}/mcp",
                     },
@@ -1072,6 +1139,81 @@ def make_handler(app: AlphaGateApp):
             lang = self._resolve_req_lang(qs)
             if body.get("lang"):
                 lang = resolve_lang(query_lang=str(body.get("lang")))
+
+            if path == "/api/pro/batch-audit":
+                batch_price = 0.03
+                raw_tokens = body.get("tokens")
+                if not isinstance(raw_tokens, list):
+                    raw_tokens = []
+                tokens = [str(t).strip() for t in raw_tokens if str(t).strip()][:10]
+                ok, info = authorize_paid_access(
+                    app.settings, app.store, app.rpc, self._headers_dict(), body,
+                    price_usdc=batch_price,
+                    credit_cost=2,
+                    endpoint="/api/pro/batch-audit",
+                    description="Batch Solana Token-2022, whale & slippage risk scan for up to 10 tokens ($0.003/token)",
+                    lang=lang,
+                    sol_price_usd=app.engines.get_sol_price_usd(),
+                    facilitator_post_fn=app.facilitator_post_fn,
+                )
+                if not ok:
+                    if self._has_payment_attempt_headers():
+                        print(f"[x402-attempt-failed] path={path} ip={self._client_ip()} err={info.get('error')}", flush=True)
+                        app.notifier.notify_payment_failed(
+                            f"/api/pro/batch-audit ({len(tokens)} tokens)",
+                            batch_price,
+                            str(info.get("error") or "Payment verification failed"),
+                            lang,
+                            self._client_ip(),
+                            self.headers.get("User-Agent", ""),
+                        )
+                    else:
+                        app.notifier.notify_x402_quote_probe(
+                            f"/api/pro/batch-audit ({len(tokens)} tokens)",
+                            batch_price,
+                            lang,
+                            self._client_ip(),
+                            self.headers.get("User-Agent", ""),
+                        )
+                    self._send_json(
+                        402,
+                        info,
+                        extra_headers={
+                            "X-Payment-Required": "x402",
+                            "PAYMENT-REQUIRED": encode_x402_header_b64(build_x402_v2_header_payload(info)),
+                        },
+                    )
+                    return
+                if not tokens:
+                    self._send_json(400, {"error": "tokens must be a non-empty JSON array of up to 10 Solana symbols or mint addresses."})
+                    return
+                if info.get("auth_mode") in ("x402_usdc", "x402_sol", "x402_facilitator"):
+                    app.notifier.notify_revenue(
+                        "x402_batch",
+                        float(info.get("amount_usdc") or batch_price),
+                        str(info.get("payer") or ""),
+                        f"/api/pro/batch-audit ({len(tokens)} tokens)",
+                        lang,
+                        currency=str(info.get("currency") or "USDC"),
+                        amount_sol=float(info.get("amount_sol") or 0.0),
+                    )
+                results: list[dict[str, Any]] = []
+                for tok in tokens:
+                    try:
+                        results.append({"query": tok, "ok": True, "audit": app.engines.quick_risk_preview(tok, lang=lang)})
+                    except Exception as exc:
+                        results.append({"query": tok, "ok": False, "error": str(exc)})
+                ok_hdrs_b: dict[str, str] = {}
+                if info.get("settlement_response"):
+                    b64_settle_b = encode_x402_header_b64(info["settlement_response"])
+                    ok_hdrs_b["PAYMENT-RESPONSE"] = b64_settle_b
+                    ok_hdrs_b["X-PAYMENT-RESPONSE"] = b64_settle_b
+                self._send_json(
+                    200,
+                    {"count": len(results), "lang": lang, "billing": info, "results": results},
+                    extra_headers=ok_hdrs_b or None,
+                )
+                return
 
             if path == "/api/tg/public-webhook":
                 if not app.public_tg_bot.enabled:

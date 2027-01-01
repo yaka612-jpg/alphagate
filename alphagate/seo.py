@@ -72,16 +72,29 @@ def render_seo_token_report_html(
         f"?ref={urllib.parse.quote(base, safe='')}"
     )
     plinks = preview.get("partner_links") or {}
-    gmgn_url = str(plinks.get("gmgn_web_url") or f"https://gmgn.ai/sol/token/{mint}")
-    trojan_url = str(plinks.get("trojan_tg_url") or "https://t.me/solana_trojanbot")
+    cfg_refs = plinks.get("configured") or plinks.get("referral_codes_configured") or {}
+    partner_btns: list[str] = []
+    if cfg_refs.get("gmgn"):
+        partner_btns.append(
+            f'<a class="btn secondary" href="{html.escape(str(plinks.get("gmgn_web_url") or f"https://gmgn.ai/sol/token/{mint}"))}" target="_blank" rel="noopener">⚡ Trade on GMGN</a>'
+        )
+    if cfg_refs.get("axiom"):
+        partner_btns.append(
+            f'<a class="btn secondary" href="{html.escape(str(plinks.get("axiom_web_url") or f"https://axiom.trade/t/{mint}"))}" target="_blank" rel="noopener">💠 Trade on Axiom (-10% Fee)</a>'
+        )
+    if cfg_refs.get("trojan"):
+        partner_btns.append(
+            f'<a class="btn secondary" href="{html.escape(str(plinks.get("trojan_tg_url") or "https://t.me/solana_trojanbot"))}" target="_blank" rel="noopener">🐴 Snipe on Trojan (-10% Fee)</a>'
+        )
+    if cfg_refs.get("bullx"):
+        partner_btns.append(
+            f'<a class="btn secondary" href="{html.escape(str(plinks.get("bullx_web_url") or f"https://neo.bullx.io/terminal?chainId=1399811149&address={mint}"))}" target="_blank" rel="noopener">🐂 BullX Neo (-10% Fee)</a>'
+        )
     if swap_info.get("enabled"):
         swap_cta_html = (
             f'<a class="btn secondary" href="{html.escape(phantom_deep_url)}" '
             f'rel="noopener">👻 Phantom App (0.5% fee)</a>'
-            f'<a class="btn secondary" href="{html.escape(gmgn_url)}" target="_blank" '
-            f'rel="noopener">⚡ Trade on GMGN</a>'
-            f'<a class="btn secondary" href="{html.escape(trojan_url)}" target="_blank" '
-            f'rel="noopener">🐴 Snipe on Trojan</a>'
+            + "".join(partner_btns)
         )
     else:
         swap_cta_html = f'<div class="block-banner">{html.escape(ui["block_no_swap"])}</div>'

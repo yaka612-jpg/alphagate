@@ -494,11 +494,11 @@ class AlphaGateTestSuite(unittest.TestCase):
             self.assertNotIn(forbidden, free_text)
 
     def test_09_mcp_jsonrpc_free_and_paid_tools(self) -> None:
-        # List 5 active tools (polyquant live signals locked/private)
+        # List 6 active tools (polyquant live signals locked/private)
         st, _, raw = self._req("/mcp", method="POST", body={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         self.assertEqual(st, 200)
         tools = json.loads(raw)["result"]["tools"]
-        self.assertEqual(len(tools), 5)
+        self.assertEqual(len(tools), 6)
 
         # Free tool succeeds
         st_f, _, raw_f = self._req(
@@ -568,7 +568,7 @@ class AlphaGateTestSuite(unittest.TestCase):
 
         st_disc, _, raw_disc = self._req("/discovery/resources")
         self.assertEqual(st_disc, 200)
-        self.assertEqual(len(json.loads(raw_disc)["resources"]), 2)
+        self.assertEqual(len(json.loads(raw_disc)["resources"]), 3)
 
         st_act, _, raw_act = self._req("/actions.json")
         self.assertEqual(st_act, 200)
@@ -2640,6 +2640,52 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertTrue(w_res["ok"])
         self.assertEqual(w_res["posted_count"], 2)
         self.assertEqual(len({it["mint"] for it in w_res["items"]}), 2)
+
+    def test_44_agent_card_batch_audit_x402_and_seo_tg_partner_filtering(self) -> None:
+        from alphagate.public_tg_bot import format_tg_report_card
+        from alphagate.seo import render_seo_token_report_html
+
+        # 1. A2A Agent Card endpoints return 200 with x402 payment metadata and 3 paid skills
+        for p in ("/.well-known/agent-card.json", "/.well-known/agent.json"):
+            st, _, raw = self._req(p)
+            self.assertEqual(st, 200)
+            card = json.loads(raw)
+            self.assertEqual(card["payment"]["protocol"], "x402")
+            self.assertEqual(len(card["skills"]), 3)
+
+        # 2. POST /api/pro/batch-audit returns 402 unpaid (0.03 USDC = 30000 raw) and 200 when paid
+        st402, hdrs402, _ = self._req("/api/pro/batch-audit", method="POST", body={"tokens": ["BONK", "SOL"]})
+        self.assertEqual(st402, 402)
+        hdr_obj = json.loads(base64.b64decode(hdrs402["payment-required"]).decode("utf-8"))
+        self.assertEqual(hdr_obj["accepts"][0]["amount"], "30000")
+
+        sig = "5BatchAuditPaidSig11111111111111111111111111111111111111111111111"
+        self.rpc.register_usdc_tx(sig, 0.03)
+        st200, _, raw200 = self._req(
+            "/api/pro/batch-audit",
+            method="POST",
+            body={"tokens": ["BONK", TRAP_MINT]},
+            headers={"X-Payment-Signature": sig},
+        )
+        self.assertEqual(st200, 200)
+        b_res = json.loads(raw200)
+        self.assertEqual(b_res["count"], 2)
+        self.assertEqual(b_res["results"][0]["audit"]["swap_guard"], "ALLOW")
+        self.assertEqual(b_res["results"][1]["audit"]["swap_guard"], "BLOCK")
+
+        # 3. SEO page & TG bot omit unconfigured zero-commission Trojan link when only GMGN is configured
+        self.settings.gmgn_ref_code = "kuRAWlRb"
+        self.settings.trojan_ref_code = ""
+        self.settings.axiom_ref_code = ""
+        self.settings.bullx_ref_code = ""
+        rep = self.engines.quick_risk_preview("BONK", lang="en")
+        seo_html = render_seo_token_report_html(rep, "en", self.settings.public_base_url, url_token="BONK")
+        self.assertIn("kuRAWlRb_", seo_html)
+        self.assertNotIn("Snipe on Trojan", seo_html)
+        _, tg_mk = format_tg_report_card(rep, "en", self.settings.public_base_url)
+        tg_mk_s = json.dumps(tg_mk)
+        self.assertIn("kuRAWlRb_", tg_mk_s)
+        self.assertNotIn("Trojan", tg_mk_s)
 
 
 if __name__ == "__main__":
