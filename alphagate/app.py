@@ -582,6 +582,62 @@ def make_handler(app: AlphaGateApp):
                                     },
                                 }
                             },
+                            "/api/pro/batch-audit": {
+                                "post": {
+                                    "summary": "Batch Solana Token-2022, Whale & Slippage Risk Scan (Up to 10 Tokens)",
+                                    "description": "Audits up to 10 Solana token symbols or mint addresses in a single $0.03 USDC x402 V2 gasless call ($0.003/token) for sniper bots and autonomous AI agents.",
+                                    "requestBody": {
+                                        "required": True,
+                                        "content": {
+                                            "application/json": {
+                                                "schema": {
+                                                    "type": "object",
+                                                    "required": ["tokens"],
+                                                    "properties": {
+                                                        "tokens": {
+                                                            "type": "array",
+                                                            "items": {"type": "string"},
+                                                            "minItems": 1,
+                                                            "maxItems": 10,
+                                                            "example": ["BONK", "WIF"],
+                                                        },
+                                                        "lang": {
+                                                            "type": "string",
+                                                            "enum": list(SUPPORTED_LANGS),
+                                                            "example": "en",
+                                                        },
+                                                    },
+                                                }
+                                            }
+                                        },
+                                    },
+                                    "x-payment-info": {
+                                        "protocols": ["x402"],
+                                        "price": "$0.03",
+                                        "network": s.x402_caip2_network,
+                                        "currency": "USDC",
+                                        "payTo": s.effective_merchant_wallet,
+                                    },
+                                    "responses": {
+                                        "200": {
+                                            "description": "Batch Solana token risk audit results",
+                                            "content": {
+                                                "application/json": {
+                                                    "schema": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                            "count": {"type": "integer"},
+                                                            "lang": {"type": "string"},
+                                                            "results": {"type": "array", "items": {"type": "object"}},
+                                                        },
+                                                    }
+                                                }
+                                            },
+                                        },
+                                        "402": {"description": "Payment Required (x402 V2 challenge)"},
+                                    },
+                                }
+                            },
                             "/api/free/quick-audit": {
                                 "get": {
                                     "summary": "Free 6-Point Solana Token Safety Preview",

@@ -1382,6 +1382,8 @@ class AlphaGateTestSuite(unittest.TestCase):
         oa = json.loads(raw_oa)
         self.assertEqual(oa["openapi"], "3.1.0")
         self.assertIn("/api/pro/dossier", oa["paths"])
+        self.assertIn("/api/pro/batch-audit", oa["paths"])
+        self.assertIn("x-payment-info", oa["paths"]["/api/pro/batch-audit"]["post"])
         self.assertIn("x-payment-info", oa["paths"]["/api/pro/dossier"]["get"])
         self.assertEqual(
             oa["paths"]["/api/pro/dossier"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["type"],
