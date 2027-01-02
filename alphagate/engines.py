@@ -619,6 +619,12 @@ class AlphaGateEngines:
             "fully_verified": bool(mint_ok and whales_ok and market_ok),
             "market_source": str(snap.get("data_source") or "unavailable"),
         }
+        if data_quality["fully_verified"]:
+            self.store.cache_set(
+                f"audit_verdict:{mint}",
+                {"safety_score": int(safety_score), "swap_guard": guard},
+                ttl_sec=600.0,
+            )
 
         attestation_payload = json.dumps(
             {"mint": mint, "score": safety_score, "guard": guard, "flags": flags, "tvl": round(tvl, 2), "dq": data_quality},
@@ -758,9 +764,9 @@ class AlphaGateEngines:
         return swap
 
     def pick_safe_alternatives(self, exclude_mint: str, limit: int = 3) -> list[dict[str, Any]]:
-        """Return up to `limit` alternatives that are EITHER fully on-chain verified (score >= 75) OR curated blue-chips.
+        """Return up to `limit` alternatives that are EITHER fully on-chain audited ALLOW (score >= 80) OR curated blue-chips.
 
-        Never recommends an unaudited coin with a default score.
+        Never recommends an unaudited, WARN, or BLOCK coin with a guessed score.
         """
         exclude = str(exclude_mint or "").strip()
         seen = {exclude}
@@ -771,33 +777,20 @@ class AlphaGateEngines:
             if not m or m in seen or m in MINT_TO_META:
                 continue
             seen.add(m)
-            cached_rpc = self.store.cache_get(f"rpc_audit:{m}")
+            verdict = self.store.cache_get(f"audit_verdict:{m}")
             cached_pool = self.store.cache_get(f"pool:{m}")
-            if not (isinstance(cached_rpc, dict) and cached_rpc.get("mint_verified") and cached_rpc.get("whales_verified")):
+            if not isinstance(verdict, dict):
+                continue
+            if str(verdict.get("swap_guard") or "") != "ALLOW":
+                continue
+            real_score = int(verdict.get("safety_score") or 0)
+            if real_score < 80:
                 continue
             if not (isinstance(cached_pool, dict) and cached_pool.get("data_source") == "live"):
                 continue
-            exts = set(cached_rpc.get("extensions") or [])
-            if "permanentDelegate" in exts or "nonTransferable" in exts:
-                continue
             tvl = _safe_float(cached_pool.get("tvl_usd"))
             vol = _safe_float(cached_pool.get("volume_24h_usd"))
-            if tvl < 25_000.0:
-                continue
-            pen = 0
-            if "transferFeeConfig" in exts:
-                pen += 22
-            if cached_rpc.get("mint_authority"):
-                pen += 18
-            if cached_rpc.get("freeze_authority"):
-                pen += 18
-            t10 = cached_rpc.get("top10_whales_pct")
-            if t10 is not None and _safe_float(t10) >= 55.0:
-                pen += 18
-            if tvl > 0 and (vol / tvl) >= 30.0:
-                pen += 20
-            est = max(0, 100 - pen)
-            if est < 75:
+            if tvl < 50_000.0:
                 continue
             verified.append(
                 {
@@ -809,7 +802,7 @@ class AlphaGateEngines:
                     "volume_24h_usd": round(vol, 2),
                     "is_new_pool": bool(it.get("is_new_pool")),
                     "verification": "onchain_verified",
-                    "est_safety_score": est,
+                    "est_safety_score": real_score,
                 }
             )
             if len(verified) >= limit:

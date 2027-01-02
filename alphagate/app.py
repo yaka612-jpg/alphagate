@@ -531,7 +531,7 @@ def make_handler(app: AlphaGateApp):
                             "version": "1.0.0",
                             "description": "8-Language Solana Token-2022 Risk Guard, Helius Insider Bundle Forensics, Live Jupiter Exit Ladder & CLMM Optimizer via x402 V2 (PayAI gasless facilitator supported).",
                             "contact": {"name": "AlphaGate", "url": "https://x.com/AlphaGateSol"},
-                            "x-logo": {"url": f"{s.public_base_url}/favicon.ico"},
+                            "x-logo": {"url": f"{s.public_base_url}/static/logo.png"},
                         },
                         "servers": [{"url": s.public_base_url}],
                         "paths": {
@@ -802,7 +802,7 @@ def make_handler(app: AlphaGateApp):
                     dossier_url = f"{app.settings.public_base_url}/{lang}?token={q_mint}&unlock=1"
                     action_payload: dict[str, Any] = {
                         "type": "action",
-                        "icon": f"{app.settings.public_base_url}/favicon.ico",
+                        "icon": f"{app.settings.public_base_url}/static/logo.png",
                         "title": f"AlphaGate {ui['cta_swap_safe']}: ${preview['symbol']} ({preview['safety_score']}/100)",
                         "description": (
                             f"{preview['localized_summary']} · 0.5% AlphaGate Jupiter fee · "
@@ -859,7 +859,7 @@ def make_handler(app: AlphaGateApp):
                     200,
                     {
                         "type": "action",
-                        "icon": f"{app.settings.public_base_url}/favicon.ico",
+                        "icon": f"{app.settings.public_base_url}/static/logo.png",
                         "title": f"AlphaGate — {label}",
                         "description": f"Instant Solana USDC checkout ({usdc:.2f} USDC) for AlphaGate API Key & VIP signals.",
                         "label": label,

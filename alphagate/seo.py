@@ -119,6 +119,21 @@ def render_seo_token_report_html(
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>{title}</title>
   <meta name="description" content="{desc}" />
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="AlphaGate" />
+  <meta property="og:title" content="{title}" />
+  <meta property="og:description" content="{desc}" />
+  <meta property="og:url" content="{base}/report/{norm}/{url_slug}" />
+  <meta property="og:image" content="{base}/static/og-banner.jpg" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:site" content="@AlphaGateSol" />
+  <meta name="twitter:title" content="{title}" />
+  <meta name="twitter:description" content="{desc}" />
+  <meta name="twitter:image" content="{base}/static/og-banner.jpg" />
+  <link rel="icon" href="/favicon.ico" />
+  <link rel="apple-touch-icon" href="/static/logo.png" />
   <link rel="canonical" href="{base}/report/{norm}/{url_slug}" />
 {hreflang_tags}
   <link rel="alternate" hreflang="x-default" href="{base}/report/en/{url_slug}" />
@@ -127,7 +142,8 @@ def render_seo_token_report_html(
     body{{margin:0;background:#090d16;color:#e5eefc;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;line-height:1.55}}
     .wrap{{max-width:860px;margin:0 auto;padding:24px 18px 60px}}
     .topbar{{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:24px}}
-    .brand{{color:#38bdf8;font-weight:800;font-size:1.15rem;text-decoration:none}}
+    .brand{{display:inline-flex;align-items:center;gap:8px;color:#38bdf8;font-weight:800;font-size:1.15rem;text-decoration:none}}
+    .brand-logo{{width:28px;height:28px;border-radius:7px;display:block}}
     .langs{{display:flex;flex-wrap:wrap;gap:6px}}
     .pill{{padding:4px 9px;border-radius:999px;background:#131c2e;color:#cbd5e1;text-decoration:none;font-size:.82rem;border:1px solid #24324d}}
     .pill.active{{background:#1d4ed8;color:#fff;border-color:#3b82f6}}
@@ -148,7 +164,7 @@ def render_seo_token_report_html(
 <body>
   <div class="wrap">
     <div class="topbar">
-      <a class="brand" href="{home_href}">⚡ AlphaGate</a>
+      <a class="brand" href="{home_href}"><img class="brand-logo" src="/static/logo.png" alt="AlphaGate" width="28" height="28" /><span>AlphaGate</span></a>
       <div class="langs">{lang_pills}</div>
     </div>
     <div class="card">
@@ -184,6 +200,7 @@ def render_localized_index_html(template_html: str, lang: str, base_url: str) ->
     canon_url = f"{base}/" if norm == "en" else f"{base}/{norm}"
 
     head_links = [
+        f'  <meta property="og:url" content="{html.escape(canon_url)}" />',
         f'  <link rel="canonical" href="{html.escape(canon_url)}" />',
         f'  <link rel="alternate" hreflang="en" href="{html.escape(base)}/" />',
     ]
@@ -194,22 +211,49 @@ def render_localized_index_html(template_html: str, lang: str, base_url: str) ->
     links_block = "\n".join(head_links)
 
     out = template_html.replace('<html lang="en">', f'<html lang="{norm}">', 1)
+    og_img = html.escape(f"{base}/static/og-banner.jpg")
+    out = out.replace("https://alphagate402.xyz/static/og-banner.jpg", og_img)
     if norm != "en":
         hero_title = str(ui.get("simple_hero_title") or "AlphaGate Solana Token Safety Check")
         hero_sub = str(ui.get("simple_hero_sub") or "")
         esc_title = html.escape(hero_title)
         esc_sub = html.escape(hero_sub)
+        loc_page_title = f"{esc_title} | AlphaGate Solana"
         out = re.sub(
             r"<title>.*?</title>",
-            f"<title>{esc_title} | AlphaGate Solana</title>",
+            f"<title>{loc_page_title}</title>",
             out,
             count=1,
             flags=re.S,
+        )
+        out = re.sub(
+            r'<meta property="og:title" content="[^"]*"\s*/>',
+            f'<meta property="og:title" content="{loc_page_title}" />',
+            out,
+            count=1,
+        )
+        out = re.sub(
+            r'<meta name="twitter:title" content="[^"]*"\s*/>',
+            f'<meta name="twitter:title" content="{loc_page_title}" />',
+            out,
+            count=1,
         )
         if esc_sub:
             out = re.sub(
                 r'<meta name="description" content="[^"]*"\s*/>',
                 f'<meta name="description" content="{esc_sub}" />',
+                out,
+                count=1,
+            )
+            out = re.sub(
+                r'<meta property="og:description" content="[^"]*"\s*/>',
+                f'<meta property="og:description" content="{esc_sub}" />',
+                out,
+                count=1,
+            )
+            out = re.sub(
+                r'<meta name="twitter:description" content="[^"]*"\s*/>',
+                f'<meta name="twitter:description" content="{esc_sub}" />',
                 out,
                 count=1,
             )

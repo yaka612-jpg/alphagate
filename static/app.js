@@ -571,7 +571,12 @@
     });
     const boostCta = document.createElement("span");
     boostCta.className = "chip btn-chip boost-cta-chip";
-    boostCta.textContent = "+ 🚀 Boost Safe Coin ($5)";
+    boostCta.textContent = copyByLang({
+      "zh-TW": "+ 🚀 置頂推廣 ($5)",
+      "zh-CN": "+ 🚀 置顶推广 ($5)",
+      ko: "+ 🚀 안전 코인 홍보 ($5)",
+      en: "+ 🚀 Boost Safe Coin ($5)",
+    });
     boostCta.onclick = () => openBoostModal(activeTokenMint || "");
     chips.appendChild(boostCta);
   }
@@ -582,6 +587,38 @@
     uiStrings = await res.json();
 
     if (!walletPubkey) $("btn-connect-wallet").textContent = uiStrings.connect_wallet || "🔗 Connect Wallet";
+    if ($("nav-alerts")) {
+      $("nav-alerts").textContent = copyByLang({
+        "zh-TW": "📢 警報頻道",
+        "zh-CN": "📢 警报频道",
+        ko: "📢 알림 채널",
+        en: "📢 Alerts",
+      });
+    }
+    if ($("nav-bot")) {
+      $("nav-bot").textContent = copyByLang({
+        "zh-TW": "🤖 查幣 Bot",
+        "zh-CN": "🤖 查币 Bot",
+        ko: "🤖 점검 봇",
+        en: "🤖 Bot",
+      });
+    }
+    if ($("btn-open-boost-modal")) {
+      $("btn-open-boost-modal").textContent = copyByLang({
+        "zh-TW": "🚀 推廣",
+        "zh-CN": "🚀 推广",
+        ko: "🚀 홍보",
+        en: "🚀 Boost",
+      });
+    }
+    if ($("btn-open-api-modal")) {
+      $("btn-open-api-modal").textContent = copyByLang({
+        "zh-TW": "🔑 API / x402",
+        "zh-CN": "🔑 API / x402",
+        ko: "🔑 API / x402",
+        en: "🔑 API / x402",
+      });
+    }
     $("simple-hero-title").textContent = uiStrings.simple_hero_title || uiStrings.hero_title;
     $("simple-hero-sub").textContent = uiStrings.simple_hero_sub || uiStrings.hero_sub;
     $("token-input").placeholder = uiStrings.search_placeholder || "Paste any new Solana coin mint address...";
@@ -1028,7 +1065,9 @@
       ko: `⚡ 가스비 0 원클릭 해제 ($${unlockUsdc} USDC)`,
       en: `⚡ 1-Click Unlock ($${unlockUsdc} USDC · 0 SOL Gas)`,
     });
-    const mobileUnlockBarHtml = !hasAnyDetectedWallet()
+    const hasDetectedExtForUnlock = hasAnyDetectedWallet();
+    const unlockUsdcBtnClass = hasDetectedExtForUnlock ? "btn primary small" : "btn secondary small";
+    const mobileUnlockBarHtml = !hasDetectedExtForUnlock
       ? `
         <div class="swap-pills" style="margin-top:8px">
           <a class="btn primary small" href="${esc(buildPhantomDeepLink(data.mint, "unlock=1"))}">👻 ${esc(copyByLang({ "zh-TW": `打開 Phantom App 免 Gas 解鎖 ($${unlockUsdc})`, "zh-CN": `打开 Phantom App 免 Gas 解锁 ($${unlockUsdc})`, en: `Open in Phantom to Unlock ($${unlockUsdc} · 0 Gas)` }))}</a>
@@ -1052,6 +1091,9 @@
           ko: "🔎 다른 검증 완료/대형 코인 (전체 리포트 보기):",
           en: "🔎 Other verified / established coins (open full report):",
         });
+    const blueChipLbl = copyByLang({ "zh-TW": "老牌藍籌", "zh-CN": "老牌蓝筹", ko: "대형 블루칩", en: "Blue-chip" });
+    const onchainVerLbl = copyByLang({ "zh-TW": "鏈上已驗證", "zh-CN": "链上已验证", ko: "온체인 검증", en: "On-chain verified" });
+    const checkCtaLbl = copyByLang({ "zh-TW": "🔎 體檢 →", "zh-CN": "🔎 体检 →", ko: "🔎 점검 →", en: "🔎 Check →" });
     const safeAltHtml = alts.length
       ? `
         <div class="safe-alt-box${guard !== "ALLOW" ? " from-trap" : ""}">
@@ -1061,9 +1103,9 @@
               <button type="button" class="safe-alt-item" data-alt-mint="${esc(a.mint)}" data-alt-sym="${esc(a.symbol)}">
                 <div class="safe-alt-top">
                   <span>${a.verification === "blue_chip" ? "🏛" : "✅"} $${esc(a.symbol)}</span>
-                  <span class="safe-alt-cta">🔎 Check →</span>
+                  <span class="safe-alt-cta">${esc(checkCtaLbl)}</span>
                 </div>
-                <div class="muted" style="font-size:0.76rem">${a.verification === "blue_chip" ? "Blue-chip" : `On-chain verified · ${esc(a.est_safety_score)}/100`}${a.tvl_usd != null ? ` · TVL ${fmtUsd(a.tvl_usd)}` : ""}</div>
+                <div class="muted" style="font-size:0.76rem">${a.verification === "blue_chip" ? esc(blueChipLbl) : `${esc(onchainVerLbl)} · ${esc(a.est_safety_score)}/100`}${a.tvl_usd != null ? ` · TVL ${fmtUsd(a.tvl_usd)}` : ""}</div>
               </button>
             `).join("")}
           </div>
@@ -1154,7 +1196,7 @@
             <div class="muted" style="font-size:0.83rem">${esc(dossierSub)}</div>
             <div class="blur-preview">${dossierPreviewLine}</div>
             <div class="dossier-actions">
-              <button class="btn primary small" id="btn-unlock-usdc" type="button">${esc(unlockUsdcBtnLbl)}</button>
+              <button class="${unlockUsdcBtnClass}" id="btn-unlock-usdc" type="button">${esc(unlockUsdcBtnLbl)}</button>
               <button class="btn secondary small" id="btn-unlock-sol" type="button">${esc(unlockSolBtnLbl)}</button>
             </div>
             ${mobileUnlockBarHtml}
@@ -1564,10 +1606,9 @@
           en: "Settled via Jupiter routing (0.5% AlphaGate platform fee shown in wallet before signing). NFA / DYOR.",
         }))}</div>
         <div class="swap-fallback-row">
-          <span>${esc(copyByLang({ "zh-TW": "Jupiter 路由 · AlphaGate 收 0.5% 平台費", "zh-CN": "Jupiter 路由 · AlphaGate 收 0.5% 平台费", ko: "Jupiter 라우팅 · AlphaGate 플랫폼 수수료 0.5%", en: "Jupiter routing · 0.5% AlphaGate platform fee" }))}</span>
           ${!hasAnyExt
-            ? `<span class="swap-pills"><a class="mini-pill" href="${esc(metamaskDeepHref)}">🦊 MetaMask App</a><a class="mini-pill" href="${esc(phantomDeepHref)}">👻 Phantom App</a><a class="mini-pill" href="${esc(solflareDeepHref)}">☀️ Solflare</a></span>`
-            : `<span>🦊 / 👻 / ☀️ Multi-Wallet Ready</span>`}
+            ? `<span>${esc(copyByLang({ "zh-TW": "📱 手機錢包直開：", "zh-CN": "📱 手机钱包直开：", ko: "📱 모바일 지갑 열기:", en: "📱 Open in mobile wallet:" }))}</span><span class="swap-pills"><a class="mini-pill" href="${esc(metamaskDeepHref)}">🦊 MetaMask App</a><a class="mini-pill" href="${esc(phantomDeepHref)}">👻 Phantom App</a><a class="mini-pill" href="${esc(solflareDeepHref)}">☀️ Solflare</a></span>`
+            : `<span>${esc(copyByLang({ "zh-TW": "🔒 非託管簽名 · 支援 MetaMask / Phantom / Solflare", "zh-CN": "🔒 非托管签名 · 支持 MetaMask / Phantom / Solflare", ko: "🔒 비수탁 서명 · MetaMask / Phantom / Solflare 지원", en: "🔒 Non-custodial signing · MetaMask / Phantom / Solflare" }))}</span>`}
         </div>
         ${!isBlocked ? (() => {
           const pl = data.partner_links || {};

@@ -1,58 +1,85 @@
-# AlphaGate — 8-Language Solana x402 Gateway, Jupiter Referral & PolyQuant Signal Monetizer
+# AlphaGate — Solana Token Safety Guard & x402 API
 
-- **Live Production Gateway:** https://alphagate402.xyz
-- **Remote MCP Endpoint:** https://alphagate402.xyz/mcp
-- **x402 Discovery Manifest:** https://alphagate402.xyz/.well-known/x402.json
-- **Solana Actions (Blinks):** https://alphagate402.xyz/actions.json
-- **Glama MCP Directory:** [Listed on Glama MCP Servers](https://glama.ai/mcp/servers)
+Check any Solana token for honeypot traps, insider whale clusters, and real exit slippage in 3 seconds — built for both retail traders (Web + Telegram) and autonomous AI agents (`x402` V2 + MCP).
 
-Zero-external-dependency Python 3.9+ commercial API gateway, `x402` Solana USDC micropayment receiver, Jupiter `platformFeeBps` Safe Swap & Blink monetizer, 8-language programmatic SEO storefront, dual-mode MCP server, and read-only `PolyQuant` 15s-shielded signal bridge.
-
-Designed to run in `<70 MB RAM` alongside `poly-quant.service` on a US$5/mo Vultr VPS (`MemoryMax=180M`, `CPUQuota=35%`, `Nice=10`).
-
----
-
-## Revenue Architecture (Goal: $220/mo = Google AI Ultra + VPS)
-
-1. **`x402` V2 (`HTTP 402 Payment Required` + PayAI Gasless Facilitator) Solana USDC/SOL Pay-per-Call**
-   - `GET /api/pro/dossier` (`0.02 USDC`) — Full Solana Token-2022 (`permanentDelegate`, `transferFeeConfig`, `nonTransferable`), LP-vs-EOA whale separation, Helius shared-funder bundle forensics, copycat/dead-pool detection & 4-tier Jupiter exit ladder.
-   - `GET /api/pro/clmm-range` (`0.01 USDC`) — 7-width CLMM LP range frontier & Brownian 7-day survival probability.
-   - `GET /api/free/quick-audit` & `GET /api/free/rwa-preview` (`FREE`) — Instant 6-point risk preview & 9-asset 24/7 Solana tokenized US stock parity scanner.
-2. **Prepaid Credits (`10 USDC = 800 Credits`), Pro Monthly (`19 USDC = 5,000 Credits`) & Self-Serve Safe Spotlight Boost (`5 USDC / 24h`)**
-   - Verified directly on Solana JSON-RPC (`POST /api/keys/purchase`, `POST /api/boost/purchase`) with atomic SQLite `BEGIN IMMEDIATE` replay protection (`used_signatures`) and SHA-256 hashed API keys (`ag_live_...`).
-3. **Multi-Wallet Jupiter Referral Safe Swap (`50 bps`) & Zero-Wallet-Connect Affiliate Terminals**
-   - Supports MetaMask Solana, Phantom, Solflare & Wallet Standard with native Jupiter `feeAccount` swaps (WSOL & USDC ATAs), plus GMGN/Trojan/BullX/Axiom affiliate links and 50/50 Telegram group admin `/setref` rev-share.
-4. **8-Language Zero-AI-Quota Growth Engine & Telegram Watchlist Bot**
-   - Supports `en`, `zh-TW`, `zh-CN`, `vi`, `ko`, `es`, `pt-BR`, `ru` across SSR SEO pages (`/report/<lang>/<token>` + `/sitemap.xml`), OpenAPI 3.1 (`/openapi.json`), Solana Actions Blinks, MCP tools, X (`@AlphaGateSol`) & Telegram (`@AlphaGateAlerts` / `@AlphaGateSol_bot`).
+- **Web Terminal (8 Languages):** https://alphagate402.xyz
+- **x402 V2 Discovery:** https://alphagate402.xyz/.well-known/x402.json
+- **A2A v1.0 Agent Card:** https://alphagate402.xyz/.well-known/agent-card.json
+- **MCP Endpoint (HTTP JSON-RPC):** https://alphagate402.xyz/mcp
+- **OpenAPI 3.1 Spec:** https://alphagate402.xyz/openapi.json
+- **LLM Docs:** https://alphagate402.xyz/llms.txt
+- **x402scan Server Page:** https://www.x402scan.com/server/f7256f03-2e06-4643-b6c7-0259f7370eab
+- **Telegram Check Bot:** https://t.me/AlphaGateSol_bot
+- **Live Alerts Channel:** https://t.me/AlphaGateAlerts
+- **X (Twitter):** https://x.com/AlphaGateSol
 
 ---
 
-## Quickstart (Local Mac)
+## What It Does
+
+- **On-Chain Trap Guard:** Detects Token-2022 `permanentDelegate`, `nonTransferable`, `transferFeeConfig`, active Mint/Freeze authorities, copycat tickers, and wash-volume anomalies.
+- **Helius Insider Forensics:** Separates AMM LP vaults from real EOA whale holders, flags fresh low-SOL burner clusters, and traces shared mother-funder wallets.
+- **Live Jupiter Exit Ladder:** Quotes real sell-side net proceeds across `$500` / `$2K` / `$5K` / `$10K` exit sizes.
+- **Safe Swap & Solana Actions (Blinks):** Blocks critical honeypot buys and routes verified swaps via Jupiter.
+
+---
+
+## x402 V2 Pay-per-Call API (Solana Mainnet · PayAI Gasless USDC)
+
+Zero signup and `0 SOL` gas required for payers via the PayAI Facilitator (`solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp`):
+
+- `GET /api/free/quick-audit?token=<MINT>` — **Free** 6-point on-chain safety preview.
+- `GET /api/pro/clmm-range?token=SOL&capital_usd=2000` — **`$0.01 USDC`**: 7-width CLMM LP range & 7-day survival frontier.
+- `GET /api/pro/dossier?token=<MINT>` — **`$0.02 USDC`**: Full Token-2022 audit, non-LP Top-10 whales, Helius shared-funder bundle forensics & 4-tier Jupiter exit ladder.
+- `POST /api/pro/batch-audit` — **`$0.03 USDC`**: Batch risk scan for up to 10 Solana tokens in 1 call (`$0.003`/token).
+
+### Quick Example (cURL)
 
 ```bash
-cd /Users/charles/.gemini/antigravity/scratch/alphagate
-cp .env.example .env
-python3 server.py
-# Open http://127.0.0.1:8795
+# Free 6-point risk preview
+curl "https://alphagate402.xyz/api/free/quick-audit?token=BONK&lang=en"
+
+# Paid x402 V2 challenge (returns HTTP 402 + PAYMENT-REQUIRED header)
+curl -i "https://alphagate402.xyz/api/pro/dossier?token=DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"
 ```
 
-### Run Offline Unit & Integration Tests
+---
+
+## MCP Integration (Claude / Cursor / AI Agents)
+
+Connect directly to the remote HTTP JSON-RPC MCP server:
+
+```json
+{
+  "mcpServers": {
+    "alphagate": {
+      "url": "https://alphagate402.xyz/mcp"
+    }
+  }
+}
+```
+
+Available MCP tools:
+- `alphagate_quick_risk_check` (Free)
+- `alphagate_build_safe_swap` (Free)
+- `alphagate_polyquant_track_record` (Free)
+- `alphagate_full_trap_dossier` (`$0.02 USDC` x402 or 1 API credit)
+- `alphagate_rwa_and_clmm_alpha` (`$0.01 USDC` x402 or 1 API credit)
+- `alphagate_batch_risk_scan` (`$0.03 USDC` x402 or 2 API credits, up to 10 tokens)
+
+---
+
+## Local Development & Tests
+
+Zero external Python dependencies (Python 3.9+ stdlib only):
 
 ```bash
+cp .env.example .env
+python3 server.py
+# Run all offline unit & integration tests
 python3 -m unittest discover -s tests -v
 ```
 
-### Deploy to Vultr Stockholm VPS (`70.34.214.8`) Without Touching `poly-quant.service`
+## License
 
-1. Fill `MERCHANT_SOLANA_WALLET` and `JUPITER_REFERRAL_ACCOUNT` in `.env`.
-2. Run:
-
-```bash
-./scripts/deploy_vultr_vps.sh --live
-```
-
-### Directory Submission URLs (Once Public Domain / Caddy HTTPS Is Set)
-- **x402 Bazaar / PayAI:** `https://<your-domain>/.well-known/x402.json`
-- **Glama / Smithery / MCP Registry:** `https://<your-domain>/.well-known/mcp.json` and `https://<your-domain>/mcp`
-- **Solana Actions (Blinks):** `https://<your-domain>/actions.json`
-- **Google Search Console (8-Language SEO):** `https://<your-domain>/sitemap.xml`
+MIT — see [LICENSE](LICENSE).

@@ -2767,6 +2767,76 @@ class AlphaGateTestSuite(unittest.TestCase):
         self.assertEqual(len(x_posts), 0)
         self.assertEqual(len(tg_posts), 1)
 
+    def test_46_og_thumbnails_brand_assets_safe_alternatives_consistency_and_clean_readme(self) -> None:
+        from alphagate.config import BASE_DIR
+
+        # 1. Brand visual assets serve 200 with public Cache-Control
+        for asset_path, expected_mime in (
+            ("/static/logo.png", "image/png"),
+            ("/static/og-banner.jpg", "image/jpeg"),
+            ("/favicon.ico", "image/x-icon"),
+        ):
+            st_a, hdr_a, body_a = self._req(asset_path)
+            self.assertEqual(st_a, 200, asset_path)
+            self.assertIn(expected_mime, hdr_a.get("content-type", ""))
+            self.assertIn("public", hdr_a.get("cache-control", ""))
+            self.assertGreater(len(body_a), 1000)
+
+        # 2. Homepage & localized SSR report embed OG/Twitter banner + brand logo img
+        for page_path in ("/", "/zh-TW", "/report/zh-TW/BONK"):
+            st_p, _, raw_p = self._req(page_path)
+            self.assertEqual(st_p, 200, page_path)
+            doc = raw_p.decode("utf-8")
+            self.assertIn('property="og:image"', doc)
+            self.assertIn('name="twitter:card"', doc)
+            self.assertIn("/static/og-banner.jpg", doc)
+            self.assertIn("/static/logo.png", doc)
+
+        # 3. OpenAPI x-logo & Solana Blinks icons use high-res /static/logo.png
+        _, _, raw_oa = self._req("/openapi.json")
+        self.assertTrue(json.loads(raw_oa)["info"]["x-logo"]["url"].endswith("/static/logo.png"))
+        _, _, raw_bl = self._req("/api/actions/swap?mint=BONK")
+        self.assertTrue(json.loads(raw_bl)["icon"].endswith("/static/logo.png"))
+
+        # 4. pick_safe_alternatives never recommends a cached BLOCK/low-score token even with high TVL
+        bad_mint = b58encode(b"\x77" * 32)
+        self.store.cache_set(
+            f"pool:{bad_mint}",
+            {
+                "symbol": "FAKEOK",
+                "name": "Fake High TVL",
+                "price_usd": 0.01,
+                "tvl_usd": 120_000.0,
+                "volume_24h_usd": 90_000.0,
+                "buys_24h": 50,
+                "sells_24h": 50,
+                "pool_address": "PoolBad111",
+                "data_source": "live",
+            },
+            ttl_sec=60.0,
+        )
+        self.store.cache_set(
+            f"audit_verdict:{bad_mint}",
+            {"safety_score": 30, "swap_guard": "BLOCK"},
+            ttl_sec=60.0,
+        )
+        orig_pick = self.engines.pick_spotlight_tokens
+        try:
+            self.engines.pick_spotlight_tokens = lambda limit=12: [  # type: ignore[assignment]
+                {"mint": bad_mint, "symbol": "FAKEOK", "name": "Fake High TVL", "is_new_pool": True, "volume_24h_usd": 90_000.0}
+            ]
+            alts = self.engines.pick_safe_alternatives(exclude_mint=TRAP_MINT, limit=3)
+        finally:
+            self.engines.pick_spotlight_tokens = orig_pick  # type: ignore[assignment]
+        self.assertEqual(len(alts), 3)
+        self.assertNotIn(bad_mint, [a["mint"] for a in alts])
+
+        # 5. Public README.md has no internal VPS IP, local paths, or placeholder domains, and MIT LICENSE exists
+        readme_txt = (BASE_DIR / "README.md").read_text(encoding="utf-8")
+        for forbidden in ("70.34.214.8", "/Users/", "poly-quant.service", "<your-domain>"):
+            self.assertNotIn(forbidden, readme_txt)
+        self.assertTrue((BASE_DIR / "LICENSE").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()
